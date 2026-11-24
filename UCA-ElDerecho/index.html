@@ -1,0 +1,763 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
+  <script src="js/config.js"></script>
+
+  <title>KARÍN | Ticketera de Mantenimiento — El Derecho (UCA)</title>
+  <meta name="description" content="Portal de soporte, mantenimiento técnico y control mensual de horas para El Derecho — Universidad Católica Argentina, operado por Karín.">
+  <link rel="icon" type="image/png" href="https://assets.zyrosite.com/cdn-cgi/image/format=auto,w=32,h=32,fit=crop,f=png/mv0lGExe8ySg27l9/favicon-karin-AR0VG83LXwT9lnw8.png">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Open+Sans:ital,wght@0,400..800;1,400..700&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body class="session-pending">
+
+  <!-- ====================================================================== -->
+  <!-- HEADER: IDENTIDAD KARÍN + SELLO UCA SUTIL + NAVEGACIÓN EDITORIAL       -->
+  <!-- ====================================================================== -->
+  <header>
+    <div class="header-inner">
+      <div class="brand-wrap">
+        <img
+          class="brand-logo"
+          src="https://assets.zyrosite.com/cdn-cgi/image/format=auto,w=375,fit=crop,q=95/mv0lGExe8ySg27l9/mesa-de-trabajo-1-AoP487wzX7uWODk9.png"
+          alt="Karín"
+          width="112"
+          height="36"
+        >
+        <div class="brand-divider" aria-hidden="true"></div>
+        <div class="client-badge">
+          <span class="title">TICKETERA EL DERECHO</span>
+          <span class="sub">Soporte &amp; Mantenimiento Mensual</span>
+        </div>
+        <div class="uca-subtle-mark" title="Pontificia Universidad Católica Argentina — El Derecho">
+          <img
+            class="uca-seal-img"
+            src="assets/logo-uca.png"
+            alt="Sello Universidad Católica Argentina"
+            width="28"
+            height="28"
+          >
+          <span class="uca-subtle-label">UCA</span>
+        </div>
+      </div>
+
+      <div class="header-right">
+        <button
+          type="button"
+          class="theme-toggle-btn"
+          id="themeToggleBtn"
+          aria-label="Cambiar tema claro u oscuro"
+          title="Alternar modo claro / oscuro"
+        >
+          <span class="icon-to-dark" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></svg>
+            <span class="visually-hidden">Cambiar a modo oscuro</span>
+          </span>
+          <span class="icon-to-light" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></svg>
+            <span class="visually-hidden">Cambiar a modo claro</span>
+          </span>
+        </button>
+
+        <nav class="nav-tabs" id="mainNavTabs" aria-label="Navegación principal">
+          <button type="button" class="nav-btn active" id="tabNewTicket" data-view="newTicket">
+            <span>Generar Ticket</span>
+          </button>
+          <button type="button" class="nav-btn" id="tabDashboard" data-view="dashboard">
+            <span>Portal de Tickets</span>
+            <span class="badge-count" id="navTicketCount">0</span>
+          </button>
+          <button type="button" class="nav-btn" id="tabReport" data-view="report">
+            <span>Reporte Mensual</span>
+          </button>
+        </nav>
+
+        <div class="user-session-wrap" id="userSessionWrap">
+          <div class="user-pill-badge">
+            <span>Usuario:</span>
+            <strong id="userNameDisplay">-</strong>
+          </div>
+          <button type="button" class="btn-logout" id="logoutBtn" title="Cerrar sesión">Salir</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+
+    <!-- ==================================================================== -->
+    <!-- VISTA 0: LOGIN PERSONAL POR CUENTA HABILITADA                        -->
+    <!-- ==================================================================== -->
+    <section id="viewLogin" class="view-section" aria-labelledby="loginTitle">
+      <div class="login-container">
+        <div class="login-header">
+          <img
+            class="login-logo"
+            src="https://assets.zyrosite.com/cdn-cgi/image/format=auto,w=375,fit=crop,q=95/mv0lGExe8ySg27l9/mesa-de-trabajo-1-AoP487wzX7uWODk9.png"
+            alt="Karín"
+          >
+          <h1 id="loginTitle" class="login-title">INICIAR <span>SESIÓN</span></h1>
+          <p class="login-subtitle">Acceso con cuenta habilitada a la ticketera de El Derecho</p>
+        </div>
+
+        <div class="login-error" id="loginErrorBox" role="alert"></div>
+
+        <form id="loginForm" novalidate>
+          <div class="form-group" style="margin-bottom: 1.15rem;">
+            <label for="loginEmail">Correo electrónico <span class="req">*</span></label>
+            <span id="loginEmailHint" class="field-hint">Ingresá el correo de tu cuenta habilitada para el portal.</span>
+            <input
+              type="email"
+              id="loginEmail"
+              name="email"
+              required
+              autocomplete="username"
+              aria-describedby="loginEmailHint"
+              data-error="loginEmailError"
+            >
+            <div id="loginEmailError" class="error-msg">Error: Ingresá una dirección de correo válida.</div>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 1.5rem;">
+            <label for="loginPass">Contraseña <span class="req">*</span></label>
+            <input
+              type="password"
+              id="loginPass"
+              name="password"
+              required
+              autocomplete="current-password"
+              data-error="loginPassError"
+            >
+            <div id="loginPassError" class="error-msg">Error: Ingresá tu contraseña.</div>
+          </div>
+
+          <button type="submit" class="btn btn-primary" style="width: 100%; padding: 0.8rem;">
+            INGRESAR A LA TICKETERA
+          </button>
+        </form>
+
+        <div class="login-uca-footnote">
+          <img class="uca-seal-img" src="assets/logo-uca.png" alt="" aria-hidden="true">
+          <span>El Derecho · Pontificia Universidad Católica Argentina</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================================================================== -->
+    <!-- VISTA 1: GENERAR TICKET (FORMULARIO EN UNA SOLA PANTALLA)            -->
+    <!-- ==================================================================== -->
+    <section id="viewNewTicket" class="view-section active" aria-labelledby="wizardMainTitle">
+      <div class="wizard-container">
+        <div class="wizard-header">
+          <div>
+            <h1 id="wizardMainTitle">GENERAR TICKET - <span>SOPORTE Y MANTENIMIENTO</span></h1>
+            <p>Registrá incidencias, consultas técnicas o solicitudes de ajustes sobre la plataforma El Derecho.</p>
+          </div>
+        </div>
+
+        <form id="ticketForm" novalidate>
+          <div class="step-heading">
+            <h2>DATOS DE LA SOLICITUD</h2>
+          </div>
+
+          <div class="single-form-stack">
+            <div class="form-group">
+              <label for="ticketTitle">Asunto del ticket <span class="req">*</span></label>
+              <span id="ticketTitleHint" class="field-hint">Indicá brevemente el motivo de la solicitud.</span>
+              <input
+                type="text"
+                id="ticketTitle"
+                name="ticketTitle"
+                maxlength="255"
+                required
+                aria-describedby="ticketTitleHint"
+                data-error="ticketTitleError"
+              >
+              <div id="ticketTitleError" class="error-msg">Error: Escribí un asunto claro para identificar el ticket.</div>
+            </div>
+
+            <div class="form-group">
+              <span class="field-label" id="categoryGroupLabel">Área de atención <span class="req">*</span></span>
+              <span id="categoryHint" class="field-hint">Seleccioná el área de la plataforma relacionada con tu solicitud.</span>
+              <div
+                class="area-card-grid"
+                id="categorySelectorGrid"
+                role="radiogroup"
+                aria-labelledby="categoryGroupLabel"
+                aria-describedby="categoryHint"
+              ></div>
+              <div id="categoryError" class="error-msg">Error: Seleccioná un área de atención.</div>
+            </div>
+
+            <div class="form-group">
+              <label for="ticketDescription">Descripción de la solicitud <span class="req">*</span></label>
+              <span id="ticketDescriptionHint" class="field-hint">Describí qué sucede, en qué parte de la plataforma y qué necesitás que revisemos.</span>
+              <textarea
+                id="ticketDescription"
+                name="ticketDescription"
+                maxlength="8000"
+                required
+                placeholder="Escribí aquí los detalles de tu solicitud."
+                aria-describedby="ticketDescriptionHint"
+                data-error="ticketDescriptionError"
+              ></textarea>
+              <div id="ticketDescriptionError" class="error-msg">Error: Ingresá los detalles de tu solicitud para que podamos revisarla.</div>
+            </div>
+
+            <div class="form-group">
+              <label for="ticketImagesInput">Capturas de pantalla o imágenes (opcional)</label>
+              <span id="ticketImagesHint" class="field-hint">Adjuntá una imagen que ayude a entender la solicitud.</span>
+
+              <div
+                class="dropzone-box"
+                id="imageDropzone"
+                tabindex="0"
+                role="region"
+                aria-label="Zona para adjuntar capturas de pantalla o imágenes"
+                aria-describedby="ticketImagesHint"
+              >
+                <input
+                  type="file"
+                  id="ticketImagesInput"
+                  class="visually-hidden"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  multiple
+                >
+                <svg class="dropzone-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="2" ry="2"></rect>
+                  <circle cx="8.5" cy="9.5" r="1.5"></circle>
+                  <path d="m21 15-5-5L5 20"></path>
+                </svg>
+                <button type="button" class="btn-attach-image" id="btnTriggerAttach">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                    <polyline points="17 8 12 3 7 8"></polyline>
+                    <line x1="12" y1="3" x2="12" y2="15"></line>
+                  </svg>
+                  <span>Adjuntar imagen</span>
+                </button>
+                <p class="dropzone-help">
+                  Seleccioná un archivo de tu computadora o arrastralo hasta aquí.<br>
+                  También podés pegar una captura con Ctrl + V.
+                </p>
+              </div>
+
+              <div class="attachment-preview-grid" id="attachmentPreviewList" aria-live="polite"></div>
+            </div>
+          </div>
+
+          <div class="wizard-actions single-form-actions">
+            <button type="submit" class="btn btn-primary btn-submit-ticket" id="btnSubmitTicket">ENVIAR TICKET</button>
+          </div>
+        </form>
+
+        <!-- PANTALLA DE ÉXITO -->
+        <div class="success-card" id="ticketSuccessCard">
+          <div class="success-icon-wrap" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"></polyline></svg>
+          </div>
+          <h2>TICKET ENVIADO</h2>
+          <div class="ticket-id-badge" id="successTicketId">#ED-000</div>
+          <div class="summary-box" id="successDetailsBox" style="max-width: 520px; margin: 0 auto 1.5rem; text-align: left;"></div>
+          <div style="display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap;">
+            <button type="button" class="btn btn-secondary" id="btnNewAnotherTicket">Generar Otro Ticket</button>
+            <button type="button" class="btn btn-primary" id="btnGoToDashboard">Ver en Portal de Tickets</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================================================================== -->
+    <!-- VISTA 2: PORTAL DE TICKETS & BOLSA DE HORAS COMPARTIDA               -->
+    <!-- ==================================================================== -->
+    <section id="viewDashboard" class="view-section" aria-labelledby="dashboardTitle">
+      <div class="dashboard-header-stack">
+        <h1 id="dashboardTitle">PORTAL DE TICKETS <span>EL DERECHO</span></h1>
+        <div class="month-picker-inline">
+          <label for="dashboardMonthSelect">Mes contable:</label>
+          <input type="month" aria-label="Mes contable" id="dashboardMonthSelect">
+        </div>
+      </div>
+
+      <!-- Barra FIFO de Bolsa Mensual de Horas -->
+      <p class="no-contract-notice" id="dashboardContractNotice" hidden></p>
+      <div class="hours-pool-panel" id="hoursPoolPanel">
+        <div class="hours-pool-title-row">
+          <div class="hours-pool-title">BOLSA DE HORAS DEL MES · <span id="poolMonthLabel">NOVIEMBRE 2026</span></div>
+          <button
+            type="button"
+            class="info-trigger-btn"
+            id="poolInfoBtn"
+            interestfor="poolInfoTip"
+            popovertarget="poolInfoTip"
+            popovertargetaction="show"
+            aria-label="Información sobre prioridad de uso de horas"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="12" y1="16" x2="12" y2="11"></line>
+              <circle cx="12" cy="7.5" r="0.8" fill="currentColor" stroke="none"></circle>
+            </svg>
+          </button>
+          <div id="poolInfoTip" class="info-toggletip" popover="hint">
+            <div class="info-toggletip-inner">Prioridad de consumo: primero se utilizan las horas trasladadas del mes anterior (vencen a fin de mes, máx. 30 h) y luego la bolsa de 30 h del mes.</div>
+          </div>
+        </div>
+
+        <div class="hours-pool-numbers">
+          <div class="pool-stat">
+            <span class="pool-stat-val" id="poolCarryoverDisplay">0 h</span>
+            <span class="pool-stat-label">Trasladadas disp.</span>
+          </div>
+          <div class="pool-stat">
+            <span class="pool-stat-val" id="poolConsumedDisplay">0 h</span>
+            <span class="pool-stat-label">Horas utilizadas (bolsa)</span>
+          </div>
+          <div class="pool-stat">
+            <span class="pool-stat-val accent" id="poolRemainingDisplay">30 h</span>
+            <span class="pool-stat-label">Saldo disponible</span>
+          </div>
+        </div>
+
+        <div class="hours-progress-track" role="img" id="hoursProgressTrack" aria-label="Progreso de horas utilizadas del mes">
+          <div class="hours-progress-carry" id="barCarryUsed" style="width: 0%;"></div>
+          <div class="hours-progress-current" id="barCurrentUsed" style="width: 0%;"></div>
+          <div class="hours-progress-over" id="barOverUsed" style="width: 0%;"></div>
+        </div>
+
+        <div class="hours-pool-legend">
+          <div class="legend-items">
+            <span class="legend-item"><span class="legend-swatch carry"></span><span id="legendCarryText">Trasladadas: 0 h / 0 h</span></span>
+            <span class="legend-item"><span class="legend-swatch current"></span><span id="legendCurrentText">Mes actual: 0 h / 30 h</span></span>
+            <span class="legend-item"><span class="legend-swatch remaining"></span><span id="legendNextCarryText">Traslado estimado próximo mes: 30 h</span></span>
+          </div>
+          <div id="legendMajorHoursText">Presupuesto aparte: 0 h · Excedente de bolsa: 0 h</div>
+        </div>
+      </div>
+
+      <!-- 4 KPIs Rectangulares -->
+      <div class="metrics-bar">
+        <div class="metric-card accent">
+          <span class="metric-val" id="kpiRemainingHours">30 h</span>
+          <span class="metric-title">Saldo Mensual Disponible</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-val" id="kpiActiveTickets">0</span>
+          <span class="metric-title">Tickets Activos</span>
+        </div>
+        <div class="metric-card urgent">
+          <span class="metric-val" id="kpiHighPriority">0</span>
+          <span class="metric-title">Críticos y Altos Abiertos</span>
+        </div>
+        <div class="metric-card purple">
+          <span class="metric-val" id="kpiMajorScope">0</span>
+          <span class="metric-title">Ajustes Mayores / Aparte</span>
+        </div>
+      </div>
+
+      <!-- Filtros Editoriales + Buscador -->
+      <div class="filter-bar">
+        <div class="filter-tabs" id="dashboardFilterTabs" role="group" aria-label="Filtrar tickets">
+          <button type="button" class="filter-tab active" data-filter="todos" aria-pressed="true">Todos</button>
+          <button type="button" class="filter-tab" data-filter="criticos" aria-pressed="false">Críticos / Altos</button>
+          <button type="button" class="filter-tab" data-filter="activos" aria-pressed="false">En curso</button>
+          <button type="button" class="filter-tab" data-filter="resueltos" aria-pressed="false">Resueltos</button>
+          <button type="button" class="filter-tab" data-filter="sistemas_uca" aria-pressed="false">Sistemas UCA (AWS)</button>
+        </div>
+
+        <div class="search-box">
+          <svg class="search-icon-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input type="text" id="searchTicketsInput" placeholder="Buscar..." aria-label="Buscar tickets">
+        </div>
+      </div>
+
+      <div class="tickets-grid" id="ticketsGrid"></div>
+      <div class="empty-state" id="emptyTicketsState">
+        No se encontraron tickets para los filtros seleccionados en este período.
+      </div>
+    </section>
+
+    <!-- ==================================================================== -->
+    <!-- VISTA 3: REPORTE MENSUAL DE HORAS                                    -->
+    <!-- ==================================================================== -->
+    <section id="viewReport" class="view-section" aria-labelledby="reportMainTitle">
+      <div class="dashboard-header report-page-header">
+        <div class="title-with-info">
+          <h1 id="reportMainTitle">REPORTE MENSUAL <span>DE HORAS</span></h1>
+          <button
+            type="button"
+            class="info-trigger-btn"
+            id="reportInfoBtn"
+            interestfor="reportInfoTip"
+            popovertarget="reportInfoTip"
+            popovertargetaction="show"
+            aria-label="Información sobre cómo se calcula el reporte mensual"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="12" y1="16" x2="12" y2="11"></line>
+              <circle cx="12" cy="7.5" r="0.8" fill="currentColor" stroke="none"></circle>
+            </svg>
+          </button>
+          <div id="reportInfoTip" class="info-toggletip" popover="hint">
+            <div class="info-toggletip-inner">Consumo y saldo por período según la fecha de cada intervención. Los registros anteriores conservan su mes de imputación y muestran la fecha de alta.</div>
+          </div>
+        </div>
+
+        <button type="button" class="btn btn-secondary btn-compact admin-only-control" id="btnOpenBalanceAdjust">
+          Ajuste de saldo
+        </button>
+      </div>
+
+      <p class="no-contract-notice" id="reportContractNotice" hidden></p>
+      <div class="report-sheet" id="reportSheet">
+        <div class="report-sheet-header">
+          <div class="report-sheet-title">
+            <h2>REPORTE DE MANTENIMIENTO · <span id="reportPeriodHeading">NOVIEMBRE 2026</span></h2>
+            <p>El Derecho — Pontificia Universidad Católica Argentina | Abono mensual: 30 h incluidas</p>
+          </div>
+
+          <div class="report-header-controls">
+            <div class="report-period-control">
+              <label for="reportMonthSelect">Período</label>
+              <input type="month" id="reportMonthSelect" aria-label="Período del reporte">
+            </div>
+            <div class="report-export-actions">
+              <button type="button" class="btn-export btn-export-csv" id="btnExportCsv">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                  <polyline points="14 2 14 8 20 8"></polyline>
+                  <line x1="8" y1="13" x2="16" y2="13"></line>
+                  <line x1="8" y1="17" x2="14" y2="17"></line>
+                </svg>
+                <span>CSV</span>
+              </button>
+              <button type="button" class="btn-export btn-export-pdf" id="btnPrintReport">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                  <polyline points="14 2 14 8 20 8"></polyline>
+                  <line x1="9" y1="15" x2="15" y2="15"></line>
+                </svg>
+                <span>PDF</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="report-summary-grid" id="reportSummaryGrid"></div>
+
+        <div tabindex="0" role="region" aria-labelledby="monthly-report-caption" class="table-wrapper">
+          <table class="report-table">
+            <caption id="monthly-report-caption">Detalle mensual de tareas y horas utilizadas — El Derecho (UCA)</caption>
+            <thead>
+              <tr>
+                <th scope="col">Ticket / Tarea</th>
+                <th scope="col">Fecha</th>
+                <th scope="col">Área de atención</th>
+                <th scope="col">Horas</th>
+                <th scope="col">Responsable</th>
+                <th scope="col">Estado</th>
+                <th scope="col">Aplicación / Saldo</th>
+              </tr>
+            </thead>
+            <tbody id="reportTableBody"></tbody>
+          </table>
+        </div>
+
+        <p class="report-footnote" id="reportFootnote"></p>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ====================================================================== -->
+  <!-- FOOTER INSTITUCIONAL SUTIL                                             -->
+  <!-- ====================================================================== -->
+  <footer>
+    <div class="footer-inner">
+      <div class="footer-uca">
+        <img class="uca-seal-img" src="assets/logo-uca.png" alt="" aria-hidden="true">
+        <span>Plataforma El Derecho · Pontificia Universidad Católica Argentina</span>
+      </div>
+      <span>Mantenimiento técnico, soporte y control de bolsa mensual operado por Karín</span>
+    </div>
+  </footer>
+
+  <!-- ====================================================================== -->
+  <!-- NATIVE <DIALOG>: DETALLE Y GESTIÓN DE TICKET                           -->
+  <!-- ====================================================================== -->
+  <dialog id="detailDialog" class="drawer-dialog" closedby="any" aria-labelledby="drawerTicketTitle">
+    <div class="drawer-header">
+      <div>
+        <div class="drawer-header-meta" id="drawerHeaderMeta"></div>
+        <h2 id="drawerTicketTitle">Detalle del Ticket</h2>
+      </div>
+      <button type="button" class="btn-close-dialog" id="btnCloseDetailDialog" aria-label="Cerrar panel de ticket">
+        <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2.2" fill="none">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+
+    <div class="drawer-body">
+      <!-- Datos completos del pedido (modo consulta para todos los roles autorizados) -->
+      <div class="drawer-section">
+        <div class="drawer-section-title">
+          <span>Información de la Solicitud</span>
+          <span id="drawerSlaBadge" class="drawer-priority-label"></span>
+        </div>
+        <div class="detail-grid" id="drawerClientDetails"></div>
+      </div>
+
+      <!-- Capturas de pantalla o imágenes adjuntas -->
+      <div class="drawer-section" id="drawerAttachmentsSection" hidden>
+        <div class="drawer-section-title">
+          <span>Capturas de pantalla e imágenes adjuntas</span>
+        </div>
+        <div class="drawer-attachments-grid" id="drawerAttachmentsGrid"></div>
+      </div>
+
+      <!-- Registro cronológico de intervenciones -->
+      <div class="drawer-section worklog-area">
+        <div class="drawer-section-title">
+          <span>Intervenciones registradas</span>
+        </div>
+        <ul id="workHistory"></ul>
+        <fieldset id="workEntry" class="admin-only-control">
+          <legend>Registrar nueva intervención</legend>
+          <div class="form-grid">
+            <div class="form-group">
+              <label for="workDate">Fecha de trabajo</label>
+              <input type="date" id="workDate">
+            </div>
+            <div class="form-group">
+              <label for="workHours">Horas utilizadas en esta intervención</label>
+              <input type="number" min="0.01" max="500" step="0.01" id="workHours">
+            </div>
+            <div class="form-group">
+              <label for="workAssignee">Responsable de la intervención</label>
+              <input type="text" id="workAssignee" maxlength="120" list="assigneePresetList">
+            </div>
+            <div class="form-group">
+              <label for="workMode">Aplicación de horas</label>
+              <select id="workMode">
+                <option value="bolsa">Descontar de la bolsa mensual</option>
+                <option value="presupuesto_aparte">Presupuesto aparte (no descuenta de la bolsa)</option>
+                <option value="sin_cargo_uca">Intervención de Sistemas UCA (sin cargo a la bolsa)</option>
+              </select>
+            </div>
+            <div class="form-group col-full">
+              <label for="workDescription">Tarea realizada</label>
+              <input type="text" id="workDescription" maxlength="500">
+            </div>
+          </div>
+        </fieldset>
+      </div>
+
+      <!-- Evaluador de Alcance (solo gestión interna Karín) -->
+      <div class="drawer-section admin-only-section">
+        <div class="drawer-section-title">
+          <span>Validación de Alcance (Gestión Karín)</span>
+        </div>
+        <div class="form-grid" style="margin-bottom: 0.85rem;">
+          <div class="form-group">
+            <label for="editRequestKind">Tipo de trabajo</label>
+            <select id="editRequestKind">
+              <option value="mantenimiento">Incidente / Mantenimiento ordinario</option>
+              <option value="mejora">Cambio / Mejora solicitada (evaluar 4 criterios)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="editEstimatedHours">Horas estimadas (incl. revisión y pruebas)</label>
+            <input type="number" id="editEstimatedHours" min="0" max="500" step="0.5" value="0">
+          </div>
+        </div>
+
+        <div id="scopeCriteriaContainer" class="scope-criteria-list"></div>
+        <div id="scopeVerdictBanner" class="scope-verdict-banner"></div>
+      </div>
+
+      <!-- Gestión interna Karín e imputación de horas (solo admin) -->
+      <div class="drawer-section karin-zone admin-only-section">
+        <div class="drawer-section-title">
+          <span>Gestión Interna e Imputación de Horas (Karín)</span>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="editStatus">Estado operativo</label>
+            <select id="editStatus"></select>
+          </div>
+
+          <div class="form-group">
+            <label for="editPriority">Prioridad (solo referencia SLA; no descuenta horas)</label>
+            <select id="editPriority"></select>
+          </div>
+
+          <div class="form-group">
+            <label for="editCategory">Área de atención</label>
+            <select id="editCategory"></select>
+          </div>
+
+          <div class="form-group">
+            <label for="editAssignee">Responsable asignado</label>
+            <input type="text" id="editAssignee" maxlength="120" list="assigneePresetList">
+            <datalist id="assigneePresetList"></datalist>
+          </div>
+
+          <div class="form-group">
+            <label for="editBillingMode">Aplicación contractual</label>
+            <select id="editBillingMode">
+              <option value="bolsa">Bolsa mensual incluida (30 h / trasladadas)</option>
+              <option value="presupuesto_aparte">Presupuesto aparte (no descuenta de la bolsa)</option>
+              <option value="sin_cargo_uca">Intervención de Sistemas UCA (sin cargo a la bolsa)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="editFirstResponseAt">Primera respuesta efectiva</label>
+            <input type="datetime-local" id="editFirstResponseAt">
+          </div>
+
+          <div class="form-group">
+            <label for="editHoursLogged">Horas del registro anterior</label>
+            <input type="number" id="editHoursLogged" min="0" max="500" step="0.01" value="0">
+          </div>
+
+          <div class="form-group">
+            <label for="editBillingMonth">Mes del registro anterior</label>
+            <input type="month" id="editBillingMonth" required>
+          </div>
+
+          <div class="form-group">
+            <label for="editLinkedGroup">Iniciativa o mejora vinculada</label>
+            <input type="text" id="editLinkedGroup" maxlength="160">
+          </div>
+
+          <div class="form-group">
+            <label for="editSeparateQuoteRef">Referencia a conformidad UCA (presupuesto aparte)</label>
+            <input type="text" id="editSeparateQuoteRef" maxlength="160">
+          </div>
+
+          <div class="form-group col-full">
+            <label class="inline-check-card">
+              <input type="checkbox" id="editInvolvesAws">
+              <span>
+                <strong>Involucra infraestructura AWS / Sistemas UCA:</strong>
+                Marcá esta opción si el ticket requiere intervención o coordinación con Sistemas UCA.
+              </span>
+            </label>
+          </div>
+
+          <div class="form-group col-full">
+            <label for="editTechnicalNotes">Diagnóstico, acciones realizadas y notas internas</label>
+            <textarea id="editTechnicalNotes" maxlength="8000"></textarea>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="drawer-footer">
+      <button type="button" class="btn btn-danger-square admin-only-control" id="btnDeleteFromDrawer">Eliminar</button>
+      <div class="drawer-footer-actions">
+        <button type="button" class="btn btn-secondary" id="btnCopyTicketSummary">Copiar Resumen</button>
+        <button type="button" class="btn btn-primary admin-only-control" id="btnSaveTicketChanges">Guardar Cambios</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ====================================================================== -->
+  <!-- NATIVE <DIALOG>: CONFIRMACIÓN DE ELIMINACIÓN (SOLO ADMIN)              -->
+  <!-- ====================================================================== -->
+  <dialog id="confirmDeleteDialog" class="confirm-dialog" closedby="any" aria-labelledby="confirmDeleteTitle">
+    <h2 id="confirmDeleteTitle">ELIMINAR TICKET</h2>
+    <p id="confirmDeleteText">¿Confirmás la eliminación permanente de este ticket? Esta acción no se puede deshacer.</p>
+    <form method="dialog" class="confirm-dialog-actions">
+      <button type="submit" value="cancel" class="btn btn-secondary" autofocus>Cancelar</button>
+      <button type="submit" value="confirm" class="btn btn-danger-square">Eliminar Ticket</button>
+    </form>
+  </dialog>
+
+  <!-- ====================================================================== -->
+  <!-- NATIVE <DIALOG>: VISOR DE IMAGEN ADJUNTA                               -->
+  <!-- ====================================================================== -->
+  <dialog id="imageLightboxDialog" class="lightbox-dialog" closedby="any" aria-labelledby="lightboxCaption">
+    <div class="lightbox-header">
+      <span id="lightboxCaption">Imagen adjunta</span>
+      <button type="button" class="btn-close-dialog" id="btnCloseLightbox" aria-label="Cerrar imagen">
+        <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2.2" fill="none">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+    <div class="lightbox-body">
+      <img id="lightboxImg" src="" alt="Captura adjunta al ticket">
+    </div>
+  </dialog>
+
+  <!-- ====================================================================== -->
+  <!-- NATIVE <DIALOG>: AJUSTE DE SALDO INICIAL / CORRECCIÓN (SOLO KARÍN)     -->
+  <!-- ====================================================================== -->
+  <dialog id="balanceAdjustDialog" class="balance-dialog" closedby="any" aria-labelledby="balanceAdjustTitle">
+    <div class="drawer-header">
+      <div>
+        <h2 id="balanceAdjustTitle">AJUSTE DE SALDO DE HORAS (KARÍN)</h2>
+        <p class="balance-dialog-sub">Exclusivo para administración. Cada ajuste registra quién lo realizó y el motivo para reconstruir el saldo.</p>
+      </div>
+      <button type="button" class="btn-close-dialog" id="btnCloseBalanceAdjust" aria-label="Cerrar ajuste de saldo">
+        <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2.2" fill="none">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+
+    <form id="balanceAdjustForm" class="balance-dialog-body" novalidate>
+      <div class="form-grid">
+        <div class="form-group">
+          <label for="adjustPeriod">Período a ajustar <span class="req">*</span></label>
+          <input type="month" id="adjustPeriod" required>
+        </div>
+        <div class="form-group">
+          <label for="adjustHours">Horas trasladadas al inicio del mes (0 a 30 h) <span class="req">*</span></label>
+          <input type="number" id="adjustHours" min="0" max="30" step="0.01" required>
+        </div>
+        <div class="form-group col-full">
+          <label for="adjustReason">Motivo del ajuste <span class="req">*</span></label>
+          <span id="adjustReasonHint" class="field-hint">Indicá si corresponde a carga de saldo inicial o corrección de un cierre anterior.</span>
+          <textarea id="adjustReason" maxlength="255" required aria-describedby="adjustReasonHint"></textarea>
+        </div>
+      </div>
+
+      <div class="balance-adjust-actions">
+        <button type="button" class="btn btn-secondary" id="btnCancelBalanceAdjust">Cancelar</button>
+        <button type="submit" class="btn btn-primary" id="btnSaveBalanceAdjust">Guardar Ajuste</button>
+      </div>
+
+      <div class="balance-history-wrap">
+        <h3>Historial de ajustes registrados</h3>
+        <ul id="balanceAdjustHistoryList" class="balance-history-list"></ul>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- TOAST -->
+  <div class="toast" id="toast" role="status" aria-live="polite">
+    <span id="toastMsg"></span>
+  </div>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
