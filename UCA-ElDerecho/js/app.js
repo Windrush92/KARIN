@@ -3,9 +3,11 @@
 
   const CONFIG = window.UCA_TICKETERA_CONFIG;
   const STORAGE = CONFIG.contract.storageKeys;
+  const QUOTA_MINUTES = CONFIG.contract.monthlyHoursIncluded * 60;
+  const MAX_CARRY_MINUTES = CONFIG.contract.maxCarryoverHours * 60;
 
   /* ========================================================================
-   * ICONOS SVG MINIMALISTAS (SIN EMOJIS) PARA LAS 5 ÁREAS DE ATENCIÓN
+   * ICONOS SVG LINEALES (SIN EMOJIS)
    * ======================================================================== */
   const CATEGORY_ICONS = {
     headset: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"></path><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>',
@@ -18,37 +20,92 @@
   /* ========================================================================
    * ESTADO DE LA APLICACIÓN
    * ======================================================================== */
-  let currentFilter = 'todos';
-  const isStaticPreview = location.protocol === 'file:' || /(^|\.)github\.io$/i.test(location.hostname);
+  const isStaticPreview = location.protocol === 'file:' || /(^|\.)github\.io$/i.test(location.hostname) || location.search.includes('preview=local');
   const online = !isStaticPreview;
+
   let signedUser = null;
+  let demoRole = readDemoRole();
   let csrf = '';
   let sharedTickets = [];
   let openingBalances = {};
   let balanceAdjustments = [];
+  let areaCatalog = [...CONFIG.baseResponsibleAreas];
   let contractStart = null;
-  let canViewReport = !online;
-  let requestKey = null;
-  let editingVersion = null;
+  let canViewReport = true;
+
+  let currentView = 'dashboard';
+  let currentFilter = 'todos';
   let activeMonth = getDefaultMonth();
-  let activeTicketId = null;
-  let pendingDeleteTicketId = null;
+  let requestKey = null;
+  let createdTicketDraft = null;
   let pendingAttachments = [];
   let attachmentSeq = 0;
   let toastTimer = null;
 
+  let lastDrawerTrigger = null;
+  let savedPortalScrollY = 0;
+  let drawerState = createEmptyDrawerState();
+
+  function readDemoRole() {
+    if (online) return 'admin';
+    try {
+      const param = new URLSearchParams(location.search).get('role');
+      if (param && ['admin', 'el_derecho', 'sistemas_uca'].includes(param)) return param;
+      const saved = localStorage.getItem(STORAGE.demoRole);
+      if (saved && ['admin', 'el_derecho', 'sistemas_uca'].includes(saved)) return saved;
+    } catch {}
+    return 'admin';
+  }
+
+  function createEmptyDrawerState() {
+    return {
+      ticketId: null,
+      version: null,
+      reviewFrame: 'mantenimiento',
+      reviewMaintPriority: '',
+      reviewMaintResponsibles: [],
+      reviewDerivAreas: [],
+      reviewDerivReason: '',
+      reviewCustomAreaOpen: false,
+      reviewCustomAreaDraft: '',
+      mgmtStatus: 'En ejecución',
+      mgmtPriority: '',
+      mgmtCategory: 'gestion_soporte',
+      mgmtResponsibles: [],
+      mgmtWaitReason: '',
+      mgmtCustomAreaOpen: false,
+      mgmtCustomAreaDraft: '',
+      updVisibility: 'internal',
+      updText: '',
+      updWorkDate: argentinaNow().slice(0, 10),
+      updHours: '0',
+      updMinutes: '0',
+      updAttachments: [],
+      updOperationKey: null,
+      activeInlinePanel: null,
+      cancelReason: '',
+      finalizeResult: '',
+      finalizeAttachment: null,
+      finalizeOperationKey: null,
+      correctDate: '',
+      correctHours: '0',
+      correctMinutes: '0',
+      correctReason: '',
+      pendingExitAction: null,
+      conflictDetected: false,
+      blockError: '',
+      isBusy: false
+    };
+  }
+
   function getDefaultMonth() {
-    if (online) return argentinaNow().slice(0, 7);
-    let stored;
-    try { stored = readStorage(STORAGE.tickets); } catch { return argentinaNow().slice(0, 7); }
-    if (!stored && CONFIG.seedTickets.length > 0 && CONFIG.seedTickets[0].billingMonth) {
-      return CONFIG.seedTickets[0].billingMonth;
-    }
-    return argentinaNow().slice(0, 7);
+    const nowMonth = argentinaNow().slice(0, 7);
+    if (online) return nowMonth;
+    return inTerm(nowMonth, CONFIG.demoStartMonth) ? nowMonth : '2026-11';
   }
 
   /* ========================================================================
-   * UTILIDADES DE FECHA, FORMATO Y ALMACENAMIENTO
+   * UTILIDADES DE FORMATO, FECHAS, ÁREAS Y NORMALIZACIÓN
    * ======================================================================== */
   function argentinaNow() {
     const parts = new Intl.DateTimeFormat('sv-SE', {
@@ -64,16 +121,47 @@
     return v.year + '-' + v.month + '-' + v.day + 'T' + v.hour + ':' + v.minute;
   }
 
+  function cleanAreaName(name) {
+    return String(name || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function normalizeAreaKey(name) {
+    return cleanAreaName(name)
+      .toLocaleLowerCase('es-AR')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+  }
+
+  function formatAreaList(areas) {
+    const clean = (areas || []).map(cleanAreaName).filter(Boolean);
+    if (clean.length === 0) return 'Pendiente de asignación';
+    if (clean.length === 1) return clean[0];
+    if (clean.length === 2) return `${clean[0]} y ${clean[1]}`;
+    return `${clean.slice(0, -1).join(', ')} y ${clean[clean.length - 1]}`;
+  }
+
   function roundHours(num) {
     return Math.round((Number(num) || 0) * 100) / 100;
   }
 
-  function formatHours(num) {
-    const rounded = roundHours(num);
-    const str = rounded % 1 === 0
-      ? rounded.toFixed(0)
-      : rounded.toFixed(2).replace(/0$/, '').replace('.', ',');
-    return `${str} h`;
+  function formatDurationHuman(totalMinutes) {
+    const mins = Math.max(0, Math.round(Number(totalMinutes) || 0));
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h > 0 && m > 0) return `${h} h ${m} min`;
+    if (h > 0) return `${h} h`;
+    if (m > 0) return `${m} min`;
+    return '0 h';
+  }
+
+  function formatHoursFromMinutes(totalMinutes) {
+    const mins = Math.max(0, Math.round(Number(totalMinutes) || 0));
+    if (mins === 0) return '0 h';
+    if (mins % 60 === 0) return `${mins / 60} h`;
+    if ((mins * 100) % 60 === 0) {
+      return `${(mins / 60).toFixed(2).replace(/0$/, '').replace('.', ',')} h`;
+    }
+    return formatDurationHuman(mins);
   }
 
   function formatBytes(bytes) {
@@ -94,11 +182,8 @@
 
   function writeStorage(key, value) {
     try {
-      if (value === null || value === undefined) {
-        localStorage.removeItem(key);
-      } else {
-        localStorage.setItem(key, JSON.stringify(value));
-      }
+      if (value === null || value === undefined) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(value));
     } catch {
       throw new Error('El navegador no pudo guardar los datos locales. Revisá el almacenamiento disponible.');
     }
@@ -125,9 +210,9 @@
   }
 
   function formatDateTime(dateStr) {
-    if (!dateStr) return 'Sin registrar';
+    if (!dateStr) return 'Pendiente';
     try {
-      const d = new Date(dateStr);
+      const d = new Date(dateStr.length === 10 ? `${dateStr}T12:00` : dateStr);
       if (Number.isNaN(d.getTime())) return dateStr;
       return d.toLocaleDateString('es-AR', {
         day: '2-digit',
@@ -141,10 +226,23 @@
     }
   }
 
+  function formatTimelineDateTime(dateStr) {
+    if (!dateStr) return '';
+    try {
+      const d = new Date(dateStr.length === 10 ? `${dateStr}T12:00` : dateStr);
+      if (Number.isNaN(d.getTime())) return dateStr;
+      const datePart = d.toLocaleDateString('es-AR', { day: 'numeric', month: 'short', year: 'numeric' }).replace('.', '');
+      const timePart = d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+      return `${datePart}, ${timePart}`;
+    } catch {
+      return dateStr;
+    }
+  }
+
   function formatShortDate(dateStr) {
     if (!dateStr) return '-';
     try {
-      const d = new Date(dateStr);
+      const d = new Date(dateStr.length === 10 ? `${dateStr}T12:00` : dateStr);
       if (Number.isNaN(d.getTime())) return dateStr;
       return d.toLocaleDateString('es-AR', {
         day: '2-digit',
@@ -163,7 +261,7 @@
     toastMsg.textContent = msg;
     toast.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toast.classList.remove('show'), 3400);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 3600);
   }
 
   function resolveCategoryId(catId) {
@@ -180,21 +278,47 @@
   }
 
   function getPriorityMeta(prioId) {
-    return CONFIG.priorities.find(p => p.id === prioId) || CONFIG.priorities[2];
+    if (!prioId) return null;
+    return CONFIG.priorities.find(p => p.id === prioId) || null;
+  }
+
+  function normalizeTicketStatus(status) {
+    const map = {
+      'Nuevo': 'Pendiente de revisión',
+      'Resuelto': 'Finalizado',
+      'Esperando El Derecho': 'En espera',
+      'Presupuesto aparte': 'Derivada para presupuesto',
+      'Derivado a Sistemas UCA': 'En ejecución',
+      'En diagnóstico': 'En ejecución',
+      'Validación de alcance': 'En ejecución',
+      'En pruebas / QA': 'En ejecución'
+    };
+    return map[status] || status || 'Pendiente de revisión';
   }
 
   function getStatusMeta(statusId) {
-    return CONFIG.statuses.find(s => s.id === statusId) || CONFIG.statuses[0];
+    const norm = normalizeTicketStatus(statusId);
+    return CONFIG.statuses.find(s => s.id === norm) || CONFIG.statuses[0];
   }
 
   function statusTextClass(statusId) {
-    const meta = getStatusMeta(statusId);
-    return meta.badgeClass.replace(/^status-/, 'status-text-');
+    return getStatusMeta(statusId).badgeClass.replace(/^status-/, 'status-text-');
   }
 
   function prioTextClass(prioId) {
     const meta = getPriorityMeta(prioId);
-    return meta.badgeClass.replace(/^prio-/, 'prio-text-');
+    return meta ? meta.badgeClass.replace(/^prio-/, 'prio-text-') : 'prio-text-pending';
+  }
+
+  function isActiveStatus(status) {
+    return ['Pendiente de revisión', 'En ejecución', 'En espera'].includes(normalizeTicketStatus(status));
+  }
+
+  function isSystemsTicket(ticket) {
+    if (!ticket) return false;
+    if (ticket.involvesAwsOrBackups) return true;
+    const allAreas = [...(ticket.responsibles || []), ...(ticket.derivationAreas || [])];
+    return allAreas.some(a => normalizeAreaKey(a) === 'sistemas uca');
   }
 
   /* ========================================================================
@@ -218,18 +342,14 @@
     }
     if (persist) {
       try {
-        if (target === 'light dark') {
-          localStorage.removeItem(STORAGE.theme);
-        } else {
-          localStorage.setItem(STORAGE.theme, target);
-        }
+        if (target === 'light dark') localStorage.removeItem(STORAGE.theme);
+        else localStorage.setItem(STORAGE.theme, target);
       } catch {}
     }
   }
 
   function toggleTheme() {
-    const current = getEffectiveTheme();
-    applyColorScheme(current === 'dark' ? 'light' : 'dark', true);
+    applyColorScheme(getEffectiveTheme() === 'dark' ? 'light' : 'dark', true);
   }
 
   window.addEventListener('storage', (e) => {
@@ -239,7 +359,7 @@
   });
 
   /* ========================================================================
-   * TOGGLETIPS NATIVOS ACCESIBLES (interestfor + popover="hint" + FALLBACKS)
+   * TOGGLETIPS ACCESIBLES (interestfor + popover="hint" + FALLBACKS)
    * ======================================================================== */
   const ownedToggletipTriggers = new WeakSet();
 
@@ -263,14 +383,10 @@
       const triggerName = accessibleName(trigger);
       if (tipText && triggerName && tipText.toLowerCase() === triggerName.toLowerCase()) return;
 
-      if (!tip.hasAttribute('role')) {
-        tip.setAttribute('role', 'tooltip');
-      }
+      if (!tip.hasAttribute('role')) tip.setAttribute('role', 'tooltip');
 
       if (!triggerName) {
-        if (!trigger.hasAttribute('aria-labelledby')) {
-          trigger.setAttribute('aria-labelledby', targetId);
-        }
+        if (!trigger.hasAttribute('aria-labelledby')) trigger.setAttribute('aria-labelledby', targetId);
       } else if (trigger.getAttribute('popovertarget') === targetId || trigger.getAttribute('commandfor') === targetId) {
         if (!trigger.hasAttribute('aria-expanded')) {
           const isOpen = tip.matches?.(':popover-open') || tip.classList.contains(':popover-open');
@@ -286,7 +402,6 @@
   function initToggletips() {
     wireInterestToggletips(document);
 
-    // Sincronizar aria-expanded desde el evento toggle en fase de captura (toggle no burbujea)
     document.addEventListener('toggle', (event) => {
       const target = event.target;
       if (!(target instanceof HTMLElement) || !target.id) return;
@@ -300,7 +415,6 @@
       target.classList.toggle('interest-target', open);
     }, true);
 
-    // Fallback para navegadores sin popover="hint" (ej. Safari): cambiar a "auto" en beforetoggle
     const supportsPopover = Object.hasOwn(HTMLElement.prototype, 'popover');
     if (supportsPopover) {
       const probe = document.createElement('div');
@@ -318,7 +432,6 @@
       }
     }
 
-    // Fallback local de hover/focus cuando el navegador no soporta interestfor nativo (CSP script-src 'self')
     if ('interestForElement' in HTMLButtonElement.prototype) return;
 
     document.querySelectorAll('[interestfor]').forEach(trigger => {
@@ -371,18 +484,15 @@
         clearTimeout(hideTimer);
         if (pinnedByClick) return;
         hideTimer = setTimeout(() => {
-          if (!pointerInside && document.activeElement !== trigger) {
-            closeTip();
-          }
+          if (!pointerInside && document.activeElement !== trigger) closeTip();
         }, 160);
       };
 
       trigger.addEventListener('pointerenter', () => { pointerInside = true; scheduleShow(); });
       trigger.addEventListener('pointerleave', () => { pointerInside = false; scheduleHide(); });
-      trigger.addEventListener('focus', () => { scheduleShow(); });
+      trigger.addEventListener('focus', scheduleShow);
       trigger.addEventListener('blur', () => { pinnedByClick = false; scheduleHide(); });
 
-      // WCAG 1.4.13 Hoverable: el puntero puede pasar sobre el contenido sin cerrarlo
       tip.addEventListener('pointerenter', () => { pointerInside = true; clearTimeout(hideTimer); });
       tip.addEventListener('pointerleave', () => { pointerInside = false; scheduleHide(); });
 
@@ -408,7 +518,7 @@
   }
 
   /* ========================================================================
-   * SERVICIO DE AUTENTICACIÓN DESACOPLADO (POR CUENTA HABILITADA)
+   * AUTENTICACIÓN, ROLES Y AISLAMIENTO DE PRIVACIDAD
    * ======================================================================== */
   const sessionEvents = online && typeof BroadcastChannel !== 'undefined'
     ? new BroadcastChannel('elderecho-ticketera-session')
@@ -418,9 +528,11 @@
     if (online && event.persisted) location.reload();
   });
 
-  const canManage = () => !online || signedUser?.role === 'admin';
-  const isSystems = () => online && signedUser?.role === 'sistemas_uca';
-  const isReportAllowed = () => !online || (Boolean(signedUser) && !isSystems() && canViewReport);
+  const activeRole = () => (online ? signedUser?.role : demoRole);
+  const canManage = () => activeRole() === 'admin';
+  const isUcaRole = () => activeRole() === 'el_derecho';
+  const isSystems = () => activeRole() === 'sistemas_uca';
+  const isReportAllowed = () => !isSystems() && (!online || (Boolean(signedUser) && canViewReport));
 
   function clearPrivateView() {
     signedUser = null;
@@ -430,24 +542,16 @@
     balanceAdjustments = [];
     contractStart = null;
     canViewReport = !online;
-    activeTicketId = null;
-    editingVersion = null;
+    drawerState = createEmptyDrawerState();
     document.querySelectorAll('dialog[open]').forEach(d => d.close());
     [
-      'workHistory', 'ticketsGrid', 'drawerClientDetails', 'drawerHeaderMeta',
-      'drawerAttachmentsGrid', 'reportTableBody', 'reportSummaryGrid',
-      'successDetailsBox', 'balanceAdjustHistoryList'
-    ].forEach(id => {
-      document.getElementById(id)?.replaceChildren();
-    });
+      'ticketsGrid', 'drawerDynamicContent', 'drawerHeaderMeta', 'drawerFooter',
+      'reportTableBody', 'reportSummaryGrid', 'successDetailsBox', 'balanceAdjustHistoryList'
+    ].forEach(id => document.getElementById(id)?.replaceChildren());
     document.getElementById('navTicketCount').textContent = '0';
     document.getElementById('loginPass').value = '';
     document.getElementById('searchTicketsInput').value = '';
-    document.querySelectorAll('#detailDialog input, #detailDialog textarea').forEach(el => {
-      if (el.type === 'checkbox') el.checked = false;
-      else el.value = '';
-    });
-    document.getElementById('drawerTicketTitle').textContent = 'Detalle del ticket';
+    document.getElementById('drawerTicketTitle').textContent = 'Detalle del Ticket';
     document.getElementById('toastMsg').textContent = '';
     document.getElementById('successTicketId').textContent = '';
     resetTicketForm();
@@ -477,11 +581,13 @@
     return result;
   }
 
-  async function uploadAttachmentsOnline(ticketId, items) {
-    if (!items.length) return [];
+  async function uploadSingleAttachmentOnline(ticketId, item, options = {}) {
     const formData = new FormData();
     formData.append('ticketId', ticketId);
-    items.forEach(item => formData.append('images[]', item.file, item.name));
+    formData.append('mode', options.mode || 'creation');
+    if (options.operationKey) formData.append('operationKey', options.operationKey);
+    if (options.visibility) formData.append('visibility', options.visibility);
+    formData.append('images[]', item.file, item.name);
 
     let res;
     try {
@@ -493,13 +599,13 @@
         body: formData
       });
     } catch {
-      throw new Error('El ticket se creó, pero no hubo conexión para subir las capturas.');
+      throw new Error(`No hubo conexión al subir "${item.name}".`);
     }
     const result = await res.json().catch(() => ({}));
-    if (!res.ok || !result.success) {
-      throw new Error(result.error || 'El ticket se creó, pero no se pudieron guardar las capturas.');
+    if (!res.ok || !result.success || !result.attachments?.[0]) {
+      throw new Error(result.error || `No se pudo guardar "${item.name}".`);
     }
-    return result.attachments || [];
+    return result.attachments[0];
   }
 
   async function loadSharedTickets() {
@@ -510,6 +616,9 @@
     openingBalances = result.carryover || {};
     balanceAdjustments = result.balanceAdjustments || [];
     contractStart = result.startMonth || null;
+    if (Array.isArray(result.areaCatalog) && result.areaCatalog.length > 0) {
+      areaCatalog = result.areaCatalog;
+    }
     if (typeof result.canViewReport === 'boolean') {
       canViewReport = result.canViewReport;
     }
@@ -520,45 +629,264 @@
     signedUser = result.user;
     canViewReport = typeof result.canViewReport === 'boolean'
       ? result.canViewReport
-      : result.user?.role === 'admin';
+      : result.user?.role === 'admin' || result.user?.role === 'el_derecho';
     try {
       await loadSharedTickets();
     } catch (error) {
       clearPrivateView();
       throw error;
     }
+    currentFilter = 'todos';
+    syncFilterButtons();
     syncAuthUI();
     updateNavCounter();
-    switchView(isSystems() ? 'dashboard' : 'newTicket');
+    switchView(canManage() || isSystems() ? 'dashboard' : 'newTicket');
   }
 
   function syncAuthUI() {
     const ready = !online || Boolean(signedUser);
     document.body.classList.toggle('session-pending', !ready);
+    document.body.classList.toggle('karin-view', canManage());
+    document.body.classList.toggle('uca-view', isUcaRole());
     document.body.classList.toggle('systems-view', isSystems());
     document.body.classList.toggle('readonly-view', !canManage());
     document.body.classList.toggle('report-hidden', !isReportAllowed());
+
     document.getElementById('viewLogin').classList.toggle('active', !ready);
     document.getElementById('mainNavTabs').style.display = ready ? 'flex' : 'none';
-    document.getElementById('userSessionWrap').style.display = signedUser ? 'flex' : 'none';
-    document.getElementById('userNameDisplay').textContent = signedUser?.name || '';
+
+    const sessionWrap = document.getElementById('userSessionWrap');
+    const demoSelect = document.getElementById('demoProfileSwitch');
+    const logoutBtn = document.getElementById('logoutBtn');
+    const nameEl = document.getElementById('userNameDisplay');
+
+    if (online) {
+      sessionWrap.style.display = signedUser ? 'flex' : 'none';
+      demoSelect.hidden = true;
+      logoutBtn.hidden = false;
+      nameEl.textContent = signedUser?.name || '';
+    } else {
+      sessionWrap.style.display = 'flex';
+      demoSelect.hidden = false;
+      demoSelect.value = demoRole;
+      logoutBtn.hidden = true;
+      nameEl.textContent = demoRole === 'admin'
+        ? 'Karín'
+        : demoRole === 'el_derecho'
+          ? 'María González (UCA)'
+          : 'Sistemas UCA';
+    }
+
     if (!ready) {
       document.querySelectorAll('.view-section:not(#viewLogin)').forEach(el => el.classList.remove('active'));
     }
-    document.querySelectorAll('#detailDialog input, #detailDialog select, #detailDialog textarea')
-      .forEach(el => { el.disabled = !canManage(); });
+
+    // Si Karín está en el perfil actual y estaba seleccionado Generar Ticket, redirigir al Portal con Todos
+    if (ready && (canManage() || isSystems()) && currentView === 'newTicket') {
+      currentFilter = 'todos';
+      syncFilterButtons();
+      currentView = 'dashboard';
+    }
+
+    // Si UCA tenía seleccionado el filtro exclusivo de Karín, volver a Todos
+    if (!canManage() && currentFilter === 'pendientes') {
+      currentFilter = 'todos';
+      syncFilterButtons();
+    }
   }
 
   /* ========================================================================
-   * REPOSITORIO DE TICKETS Y BOLSA DE HORAS
+   * SANITIZACIÓN POR PERFIL (PRODUCE EL MISMO AISLAMIENTO EN MODO LOCAL)
+   * ======================================================================== */
+  function extractWorkEntries(ticket) {
+    if (Array.isArray(ticket.workEntries) && ticket.workEntries.length > 0) {
+      return ticket.workEntries;
+    }
+    const rows = [];
+    const timeline = [...(ticket.timeline || [])].reverse();
+    for (const entry of timeline) {
+      const mins = Number(entry.durationMinutes) || 0;
+      const corrections = entry.corrections || [];
+      if (mins > 0 || corrections.length > 0) {
+        rows.push({
+          id: entry.id,
+          workDate: entry.workDate || (entry.createdAt || '').slice(0, 10),
+          durationMinutes: mins,
+          category: resolveCategoryId(entry.workCategory || ticket.category),
+          responsibles: entry.workResponsibles || ticket.responsibles || [],
+          billingMode: entry.workBillingMode || ticket.billingMode || 'bolsa',
+          quoteRef: ticket.separateQuoteRef || '',
+          visibility: entry.visibility || 'public',
+          description: entry.text || '',
+          authorName: entry.authorName || 'Karín',
+          createdAt: entry.createdAt || '',
+          corrections
+        });
+      }
+    }
+    if (!rows.length && Number(ticket.hoursLogged) > 0) {
+      rows.push({
+        id: 'legacy-base',
+        workDate: (ticket.createdAt || '').slice(0, 10),
+        durationMinutes: Math.round(Number(ticket.hoursLogged) * 60),
+        category: resolveCategoryId(ticket.category),
+        responsibles: ticket.responsibles || [],
+        billingMode: ticket.billingMode || 'bolsa',
+        quoteRef: ticket.separateQuoteRef || '',
+        visibility: 'public',
+        description: 'Registro anterior · fecha de alta',
+        authorName: 'Karín',
+        createdAt: ticket.createdAt || '',
+        corrections: []
+      });
+    }
+    return rows;
+  }
+
+  function sanitizeTicketForRole(ticket, role) {
+    const t = structuredClone(ticket);
+    t.status = normalizeTicketStatus(t.status);
+    t.category = resolveCategoryId(t.category);
+    t.originalCategory = resolveCategoryId(t.originalCategory || t.category);
+    if (t.status === 'Pendiente de revisión' || t.status === 'Derivada para presupuesto') {
+      t.priority = null;
+    }
+
+    const rawWork = extractWorkEntries(t);
+    t.totalMinutes = rawWork.reduce((sum, w) => sum + (Number(w.durationMinutes) || 0), 0);
+
+    if (role === 'admin') {
+      t.workEntries = rawWork;
+      return t;
+    }
+
+    const publicInitialAttachments = (t.attachments || []).filter(a => (a.visibility || 'public') === 'public');
+    t.attachments = publicInitialAttachments;
+
+    const publicTimeline = [];
+    for (const item of t.timeline || []) {
+      if ((item.visibility || 'internal') !== 'public') continue;
+      const copy = { ...item };
+      copy.attachments = (copy.attachments || []).filter(a => (a.visibility || 'public') === 'public');
+      if (copy.type === 'correccion_horas' && copy.metadata) {
+        const meta = { ...copy.metadata };
+        delete meta.reason;
+        delete meta.actorName;
+        copy.metadata = meta;
+      }
+      if (copy.corrections) {
+        copy.corrections = copy.corrections.map(c => ({
+          prevDate: c.prevDate,
+          prevMinutes: c.prevMinutes,
+          newDate: c.newDate,
+          newMinutes: c.newMinutes,
+          correctedAt: c.correctedAt
+        }));
+      }
+      if (role === 'sistemas_uca') {
+        delete copy.durationMinutes;
+        delete copy.workDate;
+        delete copy.workCategory;
+        delete copy.workResponsibles;
+        delete copy.workBillingMode;
+        delete copy.corrections;
+      }
+      publicTimeline.push(copy);
+    }
+    t.timeline = publicTimeline;
+
+    if (role === 'sistemas_uca') {
+      delete t.requesterEmail;
+      delete t.workEntries;
+      delete t.totalMinutes;
+      delete t.billingMode;
+      delete t.separateQuoteRef;
+      delete t.derivationReason;
+      return t;
+    }
+
+    // Rol el_derecho: ocultar texto y adjuntos internos, pero conservar duración y área histórica
+    t.workEntries = rawWork.map(w => {
+      const isPub = (w.visibility || 'internal') === 'public';
+      return {
+        id: w.id,
+        workDate: w.workDate,
+        durationMinutes: w.durationMinutes,
+        category: w.category,
+        responsibles: w.responsibles,
+        billingMode: w.billingMode,
+        quoteRef: w.quoteRef,
+        visibility: isPub ? 'public' : 'internal_summary',
+        description: isPub ? w.description : 'Trabajo de soporte registrado',
+        authorName: isPub ? w.authorName : 'Equipo de soporte',
+        createdAt: w.createdAt,
+        corrections: (w.corrections || []).map(c => ({
+          prevDate: c.prevDate,
+          prevMinutes: c.prevMinutes,
+          newDate: c.newDate,
+          newMinutes: c.newMinutes,
+          correctedAt: c.correctedAt
+        }))
+      };
+    });
+    return t;
+  }
+
+  /* ========================================================================
+   * REPOSITORIO LOCAL Y COMPARTIDO + CATÁLOGO DE ÁREAS RESPONSABLES
    * ======================================================================== */
   const TicketStore = {
-    getTickets() {
+    getRawTickets() {
       if (online) return sharedTickets;
       const saved = readStorage(STORAGE.tickets);
       if (saved === null) return structuredClone(CONFIG.seedTickets);
       if (!Array.isArray(saved)) throw new Error('Los datos locales de tickets tienen un formato inválido.');
       return saved;
+    },
+
+    getTickets() {
+      const role = activeRole();
+      const raw = this.getRawTickets();
+      const visible = role === 'sistemas_uca' ? raw.filter(isSystemsTicket) : raw;
+      return visible.map(t => sanitizeTicketForRole(t, role));
+    },
+
+    getTicketById(id) {
+      return this.getTickets().find(t => t.id === id) || null;
+    },
+
+    getAreaCatalog() {
+      if (online) return [...areaCatalog];
+      const saved = readStorage(STORAGE.areaCatalog);
+      const list = Array.isArray(saved) && saved.length > 0 ? saved : [...CONFIG.baseResponsibleAreas];
+      const map = new Map();
+      [...CONFIG.baseResponsibleAreas, ...list].forEach(a => {
+        const clean = cleanAreaName(a);
+        const key = normalizeAreaKey(clean);
+        if (clean && !map.has(key)) map.set(key, clean);
+      });
+      return [...map.values()];
+    },
+
+    registerAreasLocally(areas) {
+      if (online) return;
+      const catalog = this.getAreaCatalog();
+      const map = new Map(catalog.map(a => [normalizeAreaKey(a), a]));
+      const resolved = [];
+      for (const raw of areas || []) {
+        const clean = cleanAreaName(raw);
+        if (!clean) continue;
+        const key = normalizeAreaKey(clean);
+        if (map.has(key)) {
+          resolved.push(map.get(key));
+        } else {
+          map.set(key, clean);
+          resolved.push(clean);
+        }
+      }
+      writeStorage(STORAGE.areaCatalog, [...map.values()]);
+      areaCatalog = [...map.values()];
+      return [...new Set(resolved)];
     },
 
     getCarryoverMap() {
@@ -576,32 +904,344 @@
       return online ? contractStart : CONFIG.demoStartMonth;
     },
 
-    async save(ticket, creating) {
+    async createTicket(payload) {
       if (online) {
-        const result = await request(CONFIG.auth.ticketsEndpoint, creating ? 'POST' : 'PUT', ticket);
+        const result = await request(CONFIG.auth.ticketsEndpoint, 'POST', payload);
         const saved = result.ticket;
         sharedTickets = [saved, ...sharedTickets.filter(t => t.id !== saved.id)];
         return saved;
       }
-      const list = this.getTickets();
-      if (!creating && JSON.stringify(list.find(t => t.id === ticket.id)) !== editingVersion) {
-        throw new Error('El ticket cambió. Volvé a abrirlo.');
-      }
-      if (ticket.newWork) {
-        ticket.workLogs = [...(ticket.workLogs || []), ticket.newWork];
-        delete ticket.newWork;
-      }
-      writeStorage(STORAGE.tickets, [ticket, ...list.filter(t => t.id !== ticket.id)]);
-      return ticket;
+      const list = this.getRawTickets();
+      const nowIso = argentinaNow();
+      const reqName = isUcaRole() ? 'María González' : 'Karín';
+      const reqEmail = isUcaRole() ? 'maria.gonzalez@elderecho.uca.edu.ar' : 'soporte@karin-d.com';
+      const seqNum = list.reduce((max, t) => {
+        const m = String(t.id || '').match(/^ED-(\d+)$/);
+        return m ? Math.max(max, Number(m[1])) : max;
+      }, 4) + 1;
+      const ticketId = `ED-${String(seqNum).padStart(3, '0')}`;
+      const newTicket = {
+        id: ticketId,
+        title: payload.title,
+        category: payload.category,
+        originalCategory: payload.category,
+        priority: null,
+        status: 'Pendiente de revisión',
+        scopeFrame: null,
+        requesterName: reqName,
+        requesterEmail: reqEmail,
+        description: payload.description,
+        responsibles: [],
+        derivationAreas: [],
+        derivationReason: '',
+        waitingReason: '',
+        cancellationReason: '',
+        closureResult: '',
+        closedBy: '',
+        closedAt: '',
+        involvesAwsOrBackups: false,
+        billingMode: 'bolsa',
+        separateQuoteRef: '',
+        billingMonth: nowIso.slice(0, 7),
+        createdAt: nowIso,
+        firstResponseAt: '',
+        attachments: [],
+        timeline: [
+          {
+            id: Date.now(),
+            type: 'alta',
+            visibility: 'public',
+            authorName: reqName,
+            text: `${reqName} envió la solicitud.`,
+            metadata: { estadoInicial: 'Pendiente de revisión' },
+            createdAt: nowIso,
+            attachments: []
+          }
+        ]
+      };
+      writeStorage(STORAGE.tickets, [newTicket, ...list]);
+      return newTicket;
     },
 
-    async remove(ticket) {
+    async mutateTicket(ticketId, action, payload) {
       if (online) {
-        await request(CONFIG.auth.ticketsEndpoint, 'DELETE', { id: ticket.id, version: ticket.version });
-        sharedTickets = sharedTickets.filter(t => t.id !== ticket.id);
-      } else {
-        writeStorage(STORAGE.tickets, this.getTickets().filter(t => t.id !== ticket.id));
+        const result = await request(CONFIG.auth.ticketsEndpoint, 'PUT', {
+          id: ticketId,
+          action,
+          ...payload
+        });
+        const saved = result.ticket;
+        sharedTickets = [saved, ...sharedTickets.filter(t => t.id !== saved.id)];
+        if (Array.isArray(result.areaCatalog) && result.areaCatalog.length > 0) {
+          areaCatalog = result.areaCatalog;
+        }
+        return { ticket: saved, noChanges: Boolean(result.noChanges) };
       }
+
+      if (!canManage()) {
+        throw new Error('Tu perfil no tiene permiso para modificar este ticket.');
+      }
+
+      const list = this.getRawTickets();
+      const idx = list.findIndex(t => t.id === ticketId);
+      if (idx === -1) throw new Error('El ticket ya no está disponible.');
+      const current = structuredClone(list[idx]);
+      if (payload.version && JSON.stringify(current) !== payload.version) {
+        const err = new Error('Otro administrador ya modificó este ticket. Actualizá los datos antes de volver a guardar.');
+        err.status = 409;
+        throw err;
+      }
+
+      const nowIso = argentinaNow();
+      const today = nowIso.slice(0, 10);
+      const actor = 'Karín';
+      let noChanges = false;
+      current.status = normalizeTicketStatus(current.status);
+      current.timeline = current.timeline || [];
+      const nextEventId = () => Date.now() + Math.floor(Math.random() * 1000);
+
+      if (action === 'start_maintenance') {
+        if (current.status !== 'Pendiente de revisión') {
+          throw new Error('Solo podés iniciar solicitudes en estado Pendiente de revisión.');
+        }
+        const responsibles = this.registerAreasLocally(payload.responsibles);
+        if (!responsibles?.length) throw new Error('Seleccioná al menos un área responsable.');
+        if (!payload.priority) throw new Error('Seleccioná una prioridad.');
+
+        current.scopeFrame = 'mantenimiento';
+        current.status = 'En ejecución';
+        current.priority = payload.priority;
+        current.responsibles = responsibles;
+        current.involvesAwsOrBackups = responsibles.some(r => normalizeAreaKey(r) === 'sistemas uca');
+        current.billingMode = 'bolsa';
+        current.timeline.unshift({
+          id: nextEventId(),
+          type: 'inicio',
+          visibility: 'public',
+          authorName: actor,
+          text: 'El equipo de soporte inició la atención dentro del mantenimiento.',
+          metadata: { estado: 'En ejecución', prioridad: payload.priority, responsables: responsibles },
+          createdAt: nowIso,
+          attachments: []
+        });
+      } else if (action === 'derive_budget') {
+        if (current.status !== 'Pendiente de revisión') {
+          throw new Error('Solo podés derivar solicitudes en estado Pendiente de revisión.');
+        }
+        const areas = this.registerAreasLocally(payload.derivationAreas);
+        const reason = String(payload.derivationReason || '').trim();
+        if (!areas?.length) throw new Error('Seleccioná al menos un área de derivación.');
+        if (!reason) throw new Error('Indicá el motivo de la derivación.');
+
+        current.scopeFrame = 'presupuesto_aparte';
+        current.status = 'Derivada para presupuesto';
+        current.priority = null;
+        current.responsibles = [];
+        current.derivationAreas = areas;
+        current.derivationReason = reason;
+        current.billingMode = 'presupuesto_aparte';
+        current.involvesAwsOrBackups = areas.some(a => normalizeAreaKey(a) === 'sistemas uca');
+        current.closedBy = actor;
+        current.closedAt = nowIso;
+        if (!current.firstResponseAt) current.firstResponseAt = nowIso;
+        current.timeline.unshift({
+          id: nextEventId(),
+          type: 'derivacion',
+          visibility: 'public',
+          authorName: actor,
+          text: reason,
+          metadata: { areasDerivacion: areas },
+          createdAt: nowIso,
+          attachments: []
+        });
+      } else if (action === 'update_management') {
+        if (!['En ejecución', 'En espera'].includes(current.status)) {
+          throw new Error('Solo podés modificar la gestión de tickets en ejecución o en espera.');
+        }
+        const responsibles = this.registerAreasLocally(payload.responsibles);
+        if (!responsibles?.length) throw new Error('Seleccioná al menos un área responsable.');
+        const newStatus = payload.status;
+        const waitReason = newStatus === 'En espera' ? String(payload.waitingReason || '').trim() : '';
+        if (newStatus === 'En espera' && !waitReason) {
+          throw new Error('Indicá el motivo de la espera (será visible para la UCA).');
+        }
+
+        const sameResp = JSON.stringify(current.responsibles || []) === JSON.stringify(responsibles);
+        const sameWait = newStatus !== 'En espera' || waitReason === (current.waitingReason || '');
+        if (
+          newStatus === current.status &&
+          payload.priority === current.priority &&
+          payload.category === current.category &&
+          sameResp &&
+          sameWait
+        ) {
+          noChanges = true;
+        } else {
+          const changes = {};
+          if (newStatus !== current.status) changes.estado = { from: current.status, to: newStatus };
+          if (payload.priority !== current.priority) changes.prioridad = { from: current.priority, to: payload.priority };
+          if (payload.category !== current.category) changes.categoria = { from: current.category, to: payload.category };
+          if (!sameResp) changes.responsables = { from: current.responsibles || [], to: responsibles };
+
+          current.status = newStatus;
+          current.priority = payload.priority;
+          current.category = payload.category;
+          current.responsibles = responsibles;
+          current.waitingReason = newStatus === 'En espera' ? waitReason : '';
+          current.involvesAwsOrBackups = responsibles.some(r => normalizeAreaKey(r) === 'sistemas uca');
+          if (newStatus === 'En espera' && !current.firstResponseAt) {
+            current.firstResponseAt = nowIso;
+          }
+
+          current.timeline.unshift({
+            id: nextEventId(),
+            type: newStatus === 'En espera' ? 'espera' : 'gestion',
+            visibility: 'public',
+            authorName: actor,
+            text: newStatus === 'En espera' ? waitReason : 'Se actualizó la gestión del ticket.',
+            metadata: { changes },
+            createdAt: nowIso,
+            attachments: []
+          });
+        }
+      } else if (action === 'add_update') {
+        if (!['En ejecución', 'En espera'].includes(current.status)) {
+          throw new Error('No se pueden registrar actualizaciones en un ticket cerrado o sin iniciar.');
+        }
+        const already = current.timeline.find(e => e.operationKey && e.operationKey === payload.operationKey);
+        if (!already) {
+          const totalMins = (Number(payload.hours) || 0) * 60 + (Number(payload.minutes) || 0);
+          if (totalMins > 0) {
+            if (!payload.workDate || payload.workDate > today) {
+              throw new Error('Indicá una fecha de trabajo válida y no futura.');
+            }
+            if (!inTerm(payload.workDate.slice(0, 7), this.openingMonth())) {
+              throw new Error('La fecha debe estar dentro de la vigencia acordada del mantenimiento.');
+            }
+          }
+          const entry = {
+            id: nextEventId(),
+            operationKey: payload.operationKey,
+            type: 'actualizacion',
+            visibility: payload.visibility,
+            authorName: actor,
+            text: payload.text,
+            createdAt: nowIso,
+            attachments: payload.localAttachments || []
+          };
+          if (totalMins > 0) {
+            entry.workDate = payload.workDate;
+            entry.durationMinutes = totalMins;
+            entry.workCategory = current.category;
+            entry.workResponsibles = [...(current.responsibles || [])];
+            entry.workBillingMode = 'bolsa';
+            entry.corrections = [];
+          }
+          current.timeline.unshift(entry);
+          if (payload.visibility === 'public' && !current.firstResponseAt) {
+            current.firstResponseAt = nowIso;
+          }
+        }
+      } else if (action === 'cancel_ticket') {
+        if (!['Pendiente de revisión', 'En ejecución', 'En espera'].includes(current.status)) {
+          throw new Error('El ticket ya está cerrado.');
+        }
+        const reason = String(payload.reason || '').trim();
+        if (!reason) throw new Error('Indicá el motivo de la cancelación.');
+        current.status = 'Cancelado';
+        current.cancellationReason = reason;
+        current.closedBy = actor;
+        current.closedAt = nowIso;
+        if (!current.firstResponseAt) current.firstResponseAt = nowIso;
+        current.timeline.unshift({
+          id: nextEventId(),
+          type: 'cancelacion',
+          visibility: 'public',
+          authorName: actor,
+          text: reason,
+          createdAt: nowIso,
+          attachments: []
+        });
+      } else if (action === 'finalize_ticket') {
+        const already = current.timeline.find(e => e.operationKey && e.operationKey === payload.operationKey);
+        if (!already) {
+          if (!['En ejecución', 'En espera'].includes(current.status)) {
+            throw new Error('Solo podés finalizar tickets en ejecución o en espera.');
+          }
+          const resultText = String(payload.result || '').trim();
+          if (!resultText) throw new Error('Indicá el resultado del trabajo.');
+          current.status = 'Finalizado';
+          current.closureResult = resultText;
+          current.closedBy = actor;
+          current.closedAt = nowIso;
+          if (!current.firstResponseAt) current.firstResponseAt = nowIso;
+          current.timeline.unshift({
+            id: nextEventId(),
+            operationKey: payload.operationKey,
+            type: 'finalizacion',
+            visibility: 'public',
+            authorName: actor,
+            text: resultText,
+            createdAt: nowIso,
+            attachments: payload.localAttachments || []
+          });
+        }
+      } else if (action === 'correct_time') {
+        if (!['En ejecución', 'En espera', 'Finalizado', 'Cancelado'].includes(current.status)) {
+          throw new Error('No hay registros de trabajo corregibles en este estado.');
+        }
+        const target = current.timeline.find(e => String(e.id) === String(payload.entryId));
+        if (!target || (!(Number(target.durationMinutes) > 0) && !(target.corrections || []).length)) {
+          throw new Error('No se encontró el registro de horas a corregir.');
+        }
+        const newMins = (Number(payload.newHours) || 0) * 60 + (Number(payload.newMinutes) || 0);
+        const newDate = payload.newDate;
+        const reason = String(payload.reason || '').trim();
+        if (!newDate || newDate > today) throw new Error('Indicá una fecha válida y no futura.');
+        if ((target.workBillingMode || 'bolsa') === 'bolsa' && !inTerm(newDate.slice(0, 7), this.openingMonth())) {
+          throw new Error('La fecha debe estar dentro de la vigencia acordada del mantenimiento.');
+        }
+        if (!reason) throw new Error('Indicá el motivo de la corrección.');
+        if (newDate === target.workDate && newMins === Number(target.durationMinutes || 0)) {
+          throw new Error('Modificá la fecha o la duración para registrar una corrección.');
+        }
+        const prevDate = target.workDate;
+        const prevMinutes = Number(target.durationMinutes || 0);
+        target.corrections = target.corrections || [];
+        target.corrections.push({
+          prevDate,
+          prevMinutes,
+          newDate,
+          newMinutes: newMins,
+          reason,
+          actorName: actor,
+          correctedAt: nowIso
+        });
+        target.workDate = newDate;
+        target.durationMinutes = newMins;
+        current.timeline.unshift({
+          id: nextEventId(),
+          type: 'correccion_horas',
+          visibility: 'public',
+          authorName: actor,
+          text: 'Se corrigió un registro de horas.',
+          metadata: {
+            workEntryId: target.id,
+            prevDate,
+            newDate,
+            prevMinutes,
+            newMinutes: newMins,
+            reason,
+            actorName: actor
+          },
+          createdAt: nowIso,
+          attachments: []
+        });
+      }
+
+      list[idx] = current;
+      writeStorage(STORAGE.tickets, list);
+      return { ticket: sanitizeTicketForRole(current, activeRole()), noChanges };
     },
 
     async saveBalanceAdjustment(period, hours, reason) {
@@ -624,7 +1264,7 @@
           prevHours,
           newHours: roundHours(hours),
           reason,
-          actor: signedUser?.name || 'Administración Karín',
+          actor: 'Karín',
           createdAt: argentinaNow().replace('T', ' ')
         },
         ...this.getBalanceAdjustments()
@@ -632,30 +1272,33 @@
       writeStorage(STORAGE.balanceAdjustments, log);
     },
 
-    getCarryoverForMonth(monthKey) {
+    getCarryoverMinutesForMonth(monthKey) {
       const start = this.openingMonth();
       if (!inTerm(monthKey, start)) return 0;
       const overrides = this.getCarryoverMap();
-      const usage = new Map();
-      for (const t of this.getTickets().flatMap(workRows)) {
-        if (t.billingMode === 'bolsa') {
-          const period = t.billingMonth || (t.createdAt || '').slice(0, 7);
-          usage.set(period, (usage.get(period) || 0) + Math.round((Number(t.hoursLogged) || 0) * 100));
+      const usageMinutes = new Map();
+
+      for (const ticket of this.getTickets()) {
+        for (const w of extractWorkEntries(ticket)) {
+          if (w.billingMode === 'bolsa' && Number(w.durationMinutes) > 0) {
+            const p = (w.workDate || '').slice(0, 7);
+            if (p) usageMinutes.set(p, (usageMinutes.get(p) || 0) + Number(w.durationMinutes));
+          }
         }
       }
-      let carry = 0;
-      const maxCarryCenti = CONFIG.contract.maxCarryoverHours * 100;
-      const monthlyCenti = CONFIG.contract.monthlyHoursIncluded * 100;
+
+      let carryMinutes = 0;
       for (let offset = 0; offset <= monthIndex(monthKey) - monthIndex(start); offset++) {
         const n = monthIndex(start) + offset;
         const period = Math.floor(n / 12) + '-' + String((n % 12) + 1).padStart(2, '0');
         if (Object.hasOwn(overrides, period)) {
-          carry = Math.round(Math.max(0, Math.min(CONFIG.contract.maxCarryoverHours, Number(overrides[period]) || 0)) * 100);
+          const overrideMins = Math.round(Number(overrides[period]) * 60);
+          carryMinutes = Math.max(0, Math.min(MAX_CARRY_MINUTES, overrideMins || 0));
         }
-        if (period === monthKey) return carry / 100;
-        // FIFO: primero se usan las trasladadas (vencen al cierre del mes); solo el saldo sin usar de las 30 h del mes pasa al mes siguiente.
-        const currentSpent = Math.max(0, (usage.get(period) || 0) - carry);
-        carry = Math.max(0, Math.min(maxCarryCenti, monthlyCenti - currentSpent));
+        if (period === monthKey) return carryMinutes;
+        const spent = usageMinutes.get(period) || 0;
+        const currentSpent = Math.max(0, spent - carryMinutes);
+        carryMinutes = Math.max(0, Math.min(MAX_CARRY_MINUTES, QUOTA_MINUTES - currentSpent));
       }
       return 0;
     }
@@ -676,236 +1319,123 @@
   }
 
   /* ========================================================================
-   * MOTOR DE CÁLCULO FIFO DE HORAS (ÚNICA FUENTE PARA PORTAL, TARJETAS Y REPORTE)
+   * MOTOR DE CÁLCULO FIFO EN MINUTOS EXACTOS (PORTAL, TARJETAS Y REPORTE)
    * ======================================================================== */
-  function workRows(ticket) {
-    const entries = ticket.workLogs || [];
-    const rows = entries.map(entry => ({
-      ...ticket,
-      workDate: entry.date + 'T12:00',
-      workTitle: entry.description,
-      hoursLogged: roundHours(entry.hours),
-      assignee: entry.assignee || ticket.assignee,
-      billingMonth: entry.date.slice(0, 7),
-      status: entry.status || ticket.status,
-      billingMode: entry.billingMode || 'bolsa',
-      separateQuoteRef: entry.quoteRef || ''
-    }));
-    if (Number(ticket.hoursLogged) > 0 || !entries.length) {
-      rows.unshift({
-        ...ticket,
-        workDate: ticket.createdAt,
-        workTitle: Number(ticket.hoursLogged) > 0 ? 'Registro anterior · fecha de alta' : 'Sin horas registradas'
-      });
-    }
-    return rows;
-  }
-
-  function totalHours(ticket) {
-    return roundHours((ticket.workLogs || []).reduce((acc, e) => acc + (Number(e.hours) || 0), Number(ticket.hoursLogged) || 0));
-  }
-
-  function ticketPeriodHoursInfo(ticket, monthKey) {
-    const rows = monthKey
-      ? workRows(ticket).filter(r => (r.billingMonth || (r.createdAt || '').slice(0, 7)) === monthKey)
-      : workRows(ticket);
-    const activeRows = rows.filter(r => (Number(r.hoursLogged) || 0) > 0);
-    let pool = 0;
-    let separate = 0;
-    let uca = 0;
-
-    for (const r of activeRows) {
-      const h = roundHours(r.hoursLogged);
-      if (r.billingMode === 'presupuesto_aparte') separate = roundHours(separate + h);
-      else if (r.billingMode === 'sin_cargo_uca') uca = roundHours(uca + h);
-      else pool = roundHours(pool + h);
-    }
-
-    const total = roundHours(pool + separate + uca);
-    let subnote = '';
-
-    if (total === 0) {
-      if (ticket.billingMode === 'presupuesto_aparte' || ticket.status === 'Presupuesto aparte') {
-        subnote = 'No se descuentan de la bolsa mensual.';
-      } else if (ticket.billingMode === 'sin_cargo_uca') {
-        subnote = 'Intervención de Sistemas UCA (no descuenta de la bolsa).';
-      } else {
-        subnote = 'Sin horas utilizadas registradas aún.';
-      }
-    } else if (pool > 0 && separate === 0 && uca === 0) {
-      subnote = 'Descontadas de la bolsa mensual.';
-    } else if (separate > 0 && pool === 0 && uca === 0) {
-      subnote = 'No se descuentan de la bolsa mensual.';
-    } else if (uca > 0 && pool === 0 && separate === 0) {
-      subnote = 'Intervención de Sistemas UCA (no descuenta de la bolsa).';
-    } else {
-      const parts = [];
-      if (pool > 0) parts.push(`${formatHours(pool)} de bolsa`);
-      if (separate > 0) parts.push(`${formatHours(separate)} presupuesto aparte`);
-      if (uca > 0) parts.push(`${formatHours(uca)} Sistemas UCA`);
-      subnote = parts.join(' · ') + '.';
-    }
-
-    return { total, pool, separate, uca, subnote };
-  }
-
   function computeMonthlyHoursLedger(monthKey) {
     const start = TicketStore.openingMonth();
     const isInTerm = inTerm(monthKey, start);
-    const monthlyQuota = isInTerm ? CONFIG.contract.monthlyHoursIncluded : 0;
-    const carryoverAvailable = TicketStore.getCarryoverForMonth(monthKey);
-    const totalAvailable = roundHours(carryoverAvailable + monthlyQuota);
+    const monthlyQuotaMinutes = isInTerm ? QUOTA_MINUTES : 0;
+    const carryoverMinutes = TicketStore.getCarryoverMinutesForMonth(monthKey);
+    const totalAvailableMinutes = carryoverMinutes + monthlyQuotaMinutes;
 
-    const monthRows = TicketStore.getTickets()
-      .flatMap(workRows)
-      .filter(t => (t.billingMonth || (t.createdAt || '').slice(0, 7)) === monthKey)
-      .sort((a, b) => String(a.workDate || '').localeCompare(String(b.workDate || '')) || String(a.id).localeCompare(String(b.id)));
+    const rawEntries = [];
+    for (const ticket of TicketStore.getTickets()) {
+      for (const w of extractWorkEntries(ticket)) {
+        const mins = Number(w.durationMinutes) || 0;
+        if (mins <= 0) continue;
+        if ((w.workDate || '').slice(0, 7) !== monthKey) continue;
+        rawEntries.push({ ticket, work: w });
+      }
+    }
 
-    let carryRemaining = carryoverAvailable;
-    let currentRemaining = monthlyQuota;
-    let totalPoolConsumed = 0;
-    let totalMajorHours = 0;
-    let excessHours = 0;
+    rawEntries.sort((a, b) =>
+      String(a.work.workDate || '').localeCompare(String(b.work.workDate || '')) ||
+      String(a.work.createdAt || '').localeCompare(String(b.work.createdAt || '')) ||
+      String(a.ticket.id).localeCompare(String(b.ticket.id)) ||
+      String(a.work.id).localeCompare(String(b.work.id))
+    );
 
-    const ledgerRows = monthRows.map(ticket => {
-      const hrs = Math.max(0, roundHours(ticket.hoursLogged));
+    let carryRemaining = carryoverMinutes;
+    let currentRemaining = monthlyQuotaMinutes;
+    let totalPoolConsumedMinutes = 0;
+    let totalMajorMinutes = 0;
+    let excessMinutes = 0;
+
+    const rows = rawEntries.map(({ ticket, work }) => {
+      const mins = Math.max(0, Math.round(Number(work.durationMinutes) || 0));
       let carryUsedHere = 0;
       let currentUsedHere = 0;
       let excessHere = 0;
       let imputationLabel = '';
 
-      if (ticket.billingMode === 'presupuesto_aparte') {
-        totalMajorHours = roundHours(totalMajorHours + hrs);
-        imputationLabel = ticket.separateQuoteRef
-          ? `Presupuesto aparte (${ticket.separateQuoteRef})`
-          : 'Presupuesto aparte';
-      } else if (ticket.billingMode === 'sin_cargo_uca') {
+      if (work.billingMode === 'presupuesto_aparte') {
+        totalMajorMinutes += mins;
+        imputationLabel = work.quoteRef
+          ? `Presupuesto aparte (${work.quoteRef})`
+          : 'Desarrollos aparte (fuera de bolsa)';
+      } else if (work.billingMode === 'sin_cargo_uca') {
         imputationLabel = 'Intervención Sistemas UCA (sin cargo a la bolsa)';
       } else {
-        let toAllocate = hrs;
+        let toAllocate = mins;
         if (carryRemaining > 0 && toAllocate > 0) {
-          carryUsedHere = roundHours(Math.min(carryRemaining, toAllocate));
-          carryRemaining = roundHours(carryRemaining - carryUsedHere);
-          toAllocate = roundHours(toAllocate - carryUsedHere);
+          carryUsedHere = Math.min(carryRemaining, toAllocate);
+          carryRemaining -= carryUsedHere;
+          toAllocate -= carryUsedHere;
         }
         if (currentRemaining > 0 && toAllocate > 0) {
-          currentUsedHere = roundHours(Math.min(currentRemaining, toAllocate));
-          currentRemaining = roundHours(currentRemaining - currentUsedHere);
-          toAllocate = roundHours(toAllocate - currentUsedHere);
+          currentUsedHere = Math.min(currentRemaining, toAllocate);
+          currentRemaining -= currentUsedHere;
+          toAllocate -= currentUsedHere;
         }
         if (toAllocate > 0) {
-          excessHere = roundHours(toAllocate);
-          excessHours = roundHours(excessHours + excessHere);
+          excessHere = toAllocate;
+          excessMinutes += excessHere;
         }
-        totalPoolConsumed = roundHours(totalPoolConsumed + carryUsedHere + currentUsedHere);
+        totalPoolConsumedMinutes += carryUsedHere + currentUsedHere;
 
-        if (hrs === 0) {
-          imputationLabel = 'Sin horas utilizadas aún';
-        } else if (carryUsedHere > 0 && currentUsedHere === 0 && excessHere === 0) {
-          imputationLabel = `${formatHours(carryUsedHere)} de horas trasladadas`;
+        if (carryUsedHere > 0 && currentUsedHere === 0 && excessHere === 0) {
+          imputationLabel = `${formatHoursFromMinutes(carryUsedHere)} de horas trasladadas`;
         } else if (currentUsedHere > 0 && carryUsedHere === 0 && excessHere === 0) {
-          imputationLabel = `${formatHours(currentUsedHere)} de bolsa mensual`;
+          imputationLabel = `${formatHoursFromMinutes(currentUsedHere)} de bolsa mensual`;
         } else {
           const parts = [];
-          if (carryUsedHere > 0) parts.push(`${formatHours(carryUsedHere)} trasladadas`);
-          if (currentUsedHere > 0) parts.push(`${formatHours(currentUsedHere)} mes actual`);
-          if (excessHere > 0) parts.push(`${formatHours(excessHere)} excedente`);
+          if (carryUsedHere > 0) parts.push(`${formatHoursFromMinutes(carryUsedHere)} trasladadas`);
+          if (currentUsedHere > 0) parts.push(`${formatHoursFromMinutes(currentUsedHere)} mes actual`);
+          if (excessHere > 0) parts.push(`${formatHoursFromMinutes(excessHere)} excedente pendiente`);
           imputationLabel = parts.join(' + ');
         }
       }
 
-      const runningBalance = roundHours(carryRemaining + currentRemaining);
+      const isPublic = work.visibility === 'public';
       return {
-        ticket,
-        hours: hrs,
-        carryUsedHere,
-        currentUsedHere,
-        excessHere,
+        ticketId: ticket.id,
+        ticketTitle: ticket.title,
+        currentStatus: ticket.status,
+        priority: ticket.priority,
+        workDate: work.workDate,
+        category: work.category,
+        responsibles: work.responsibles || [],
+        durationMinutes: mins,
+        billingMode: work.billingMode,
+        quoteRef: work.quoteRef || '',
+        publicTaskText: isPublic ? (work.description || 'Trabajo de soporte registrado') : 'Trabajo de soporte registrado',
         imputationLabel,
-        runningBalance
+        runningBalanceMinutes: carryRemaining + currentRemaining
       };
     });
 
-    const carryUsedTotal = roundHours(carryoverAvailable - carryRemaining);
-    const currentUsedTotal = roundHours(monthlyQuota - currentRemaining);
-    const totalRemaining = roundHours(carryRemaining + currentRemaining);
-    const nextMonthCarryover = isInTerm && monthIndex(monthKey) - monthIndex(start) + 1 < CONFIG.contract.contractDurationMonths
-      ? roundHours(Math.min(CONFIG.contract.maxCarryoverHours, currentRemaining))
+    const carryUsedTotalMinutes = carryoverMinutes - carryRemaining;
+    const currentUsedTotalMinutes = monthlyQuotaMinutes - currentRemaining;
+    const totalRemainingMinutes = carryRemaining + currentRemaining;
+    const nextMonthCarryoverMinutes = isInTerm && monthIndex(monthKey) - monthIndex(start) + 1 < CONFIG.contract.contractDurationMonths
+      ? Math.min(MAX_CARRY_MINUTES, currentRemaining)
       : 0;
 
     return {
       monthKey,
-      monthlyQuota,
-      carryoverAvailable,
-      totalAvailable,
-      carryUsedTotal,
-      carryExpiredAtMonthEnd: carryRemaining,
-      currentUsedTotal,
-      currentRemaining,
-      totalPoolConsumed,
-      totalRemaining,
-      excessHours,
-      nextMonthCarryover,
-      totalMajorHours,
-      rows: ledgerRows
-    };
-  }
-
-  /* ========================================================================
-   * EVALUADOR DE ALCANCE (SOLO GESTIÓN INTERNA KARÍN)
-   * ======================================================================== */
-  function evaluateScope(requestKind, criteria, estimatedHours, ticket = {}) {
-    if (requestKind !== 'mejora') {
-      return {
-        classification: 'mantenimiento',
-        label: 'Mantenimiento / Soporte incluido',
-        bannerClass: 'maintenance',
-        message: 'Mantenimiento preventivo o atención ordinaria de incidentes: incluido en la bolsa mensual de 30 h.'
-      };
-    }
-
-    const hrs = Number(estimatedHours) || 0;
-    const norm = s => String(s || '').trim().toLocaleLowerCase('es-AR').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const group = norm(ticket.linkedGroup);
-    const peers = group
-      ? TicketStore.getTickets().filter(t => t.requestKind === 'mejora' && t.id !== ticket.id && norm(t.linkedGroup) === group)
-      : [];
-    const total = peers.reduce((sum, t) => sum + (Number(t.estimatedHours) || 0), hrs);
-    const items = [{ scopeCriteria: criteria, estimatedHours: hrs }, ...peers];
-    const incomplete = items.some(t => !t.scopeCriteria || !Number(t.estimatedHours) || CONFIG.scopeCriteria.some(c => typeof t.scopeCriteria[c.id] !== 'boolean'));
-    const disqualified = total > CONFIG.contract.minorAdjustmentMaxHours || items.some(t => t.estimatedHours > 0 && CONFIG.scopeCriteria.some(c => t.scopeCriteria?.[c.id] === false));
-
-    if (incomplete && !disqualified) {
-      return {
-        classification: 'pendiente',
-        label: 'Pendiente de evaluación',
-        bannerClass: '',
-        message: 'Completá la estimación y los cuatro criterios de la mejora y de sus pedidos vinculados.'
-      };
-    }
-
-    const allCriteriaMet = !incomplete && !disqualified && Boolean(
-      criteria.existingComponentOnly &&
-      criteria.withinSixHours &&
-      criteria.noDataOrIntegrationChanges &&
-      criteria.localizedLowRisk &&
-      hrs <= CONFIG.contract.minorAdjustmentMaxHours
-    );
-
-    if (allCriteriaMet) {
-      return {
-        classification: 'menor',
-        label: 'Ajuste menor · Incluido en bolsa',
-        bannerClass: '',
-        message: `Cumple las 4 condiciones de ajuste menor y se mantiene dentro de las ${CONFIG.contract.minorAdjustmentMaxHours} h estimadas. Se imputa a la bolsa mensual.`
-      };
-    }
-
-    return {
-      classification: 'mayor',
-      label: 'Ajuste mayor · Presupuesto aparte',
-      bannerClass: 'major',
-      message: 'No cumple todas las condiciones de Ajuste Menor (o supera las 6 h estimadas). Requiere propuesta independiente aprobada antes de iniciar.'
+      monthlyQuotaMinutes,
+      carryoverMinutes,
+      totalAvailableMinutes,
+      carryUsedTotalMinutes,
+      carryExpiredMinutes: carryRemaining,
+      currentUsedTotalMinutes,
+      currentRemainingMinutes: currentRemaining,
+      totalPoolConsumedMinutes,
+      totalRemainingMinutes,
+      excessMinutes,
+      nextMonthCarryoverMinutes,
+      totalMajorMinutes,
+      rows
     };
   }
 
@@ -916,9 +1446,7 @@
     const linkError = (el, shown) => {
       const errorId = el.dataset.error;
       if (!errorId) return;
-      const ids = (el.getAttribute('aria-describedby') || '')
-        .split(/\s+/)
-        .filter(id => id && id !== errorId);
+      const ids = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== errorId);
       if (shown) ids.push(errorId);
       if (ids.length) el.setAttribute('aria-describedby', ids.join(' '));
       else el.removeAttribute('aria-describedby');
@@ -1003,7 +1531,6 @@
     });
 
     document.addEventListener('change', (e) => syncAria(e.target, true), true);
-
     document.addEventListener('invalid', (e) => {
       dirtyFallback.set(e.target, { interacted: true, touched: true });
       syncAria(e.target, true);
@@ -1020,9 +1547,6 @@
     }, true);
   }
 
-  /* ========================================================================
-   * FALLBACK PARA <dialog closedby="any"> EN NAVEGADORES SIN SOPORTE NATIVO
-   * ======================================================================== */
   function initDialogLightDismissFallback() {
     if ('closedBy' in HTMLDialogElement.prototype) return;
 
@@ -1037,21 +1561,18 @@
         pressedOutside = isOutside(e, dialog);
       });
       dialog.addEventListener('pointerup', (e) => {
-        if (pressedOutside && isOutside(e, dialog)) {
-          dialog.close('');
-        }
+        if (pressedOutside && isOutside(e, dialog)) dialog.close('');
         pressedOutside = false;
       });
     });
   }
 
   /* ========================================================================
-   * CONSTRUCCIÓN DE CONTROLES DEL FORMULARIO Y DEL DRAWER
+   * GENERAR TICKET (UCA · UNA SOLA PANTALLA + REINTENTO DE ADJUNTOS)
    * ======================================================================== */
   function buildControls() {
-    // 5 Tarjetas ricas de Área de atención (Pantalla 1)
     const catGrid = document.getElementById('categorySelectorGrid');
-    catGrid.innerHTML = CONFIG.serviceCategories.map((cat) => `
+    catGrid.innerHTML = CONFIG.serviceCategories.map(cat => `
       <label class="area-choice">
         <input type="radio" name="serviceCategory" value="${escapeHtml(cat.id)}">
         <span class="area-choice-box">
@@ -1067,41 +1588,13 @@
     catGrid.addEventListener('change', () => {
       document.getElementById('categoryError')?.classList.remove('visible');
     });
-
-    // Selectores del Drawer (gestión Karín)
-    document.getElementById('editStatus').innerHTML = CONFIG.statuses
-      .map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.id)}</option>`)
-      .join('');
-
-    document.getElementById('editPriority').innerHTML = CONFIG.priorities
-      .map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)} · ${escapeHtml(p.sla)}</option>`)
-      .join('');
-
-    document.getElementById('editCategory').innerHTML = CONFIG.serviceCategories
-      .map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`)
-      .join('');
-
-    document.getElementById('assigneePresetList').innerHTML = (CONFIG.assigneePresets || [])
-      .map(name => `<option value="${escapeHtml(name)}"></option>`)
-      .join('');
-
-    const criteriaContainer = document.getElementById('scopeCriteriaContainer');
-    criteriaContainer.innerHTML = CONFIG.scopeCriteria.map(c => `
-      <label class="inline-check-card">
-        <input type="checkbox" id="crit_${escapeHtml(c.id)}" data-criterion="${escapeHtml(c.id)}">
-        <span><strong>${escapeHtml(c.title)}:</strong> ${escapeHtml(c.minorText)}</span>
-      </label>
-    `).join('');
   }
 
-  /* ========================================================================
-   * GESTOR DE CAPTURAS E IMÁGENES ADJUNTAS (BOTÓN + DRAG&DROP + CTRL+V)
-   * ======================================================================== */
   function addPendingImageFiles(fileList) {
     const files = [...(fileList || [])];
     if (!files.length) return;
 
-    const { maxFiles, maxBytesPerFile, allowedMimes } = CONFIG.attachments;
+    const { maxFiles, maxBytesPerFile, allowedCreationMimes } = CONFIG.attachments;
     let added = 0;
 
     for (const file of files) {
@@ -1109,7 +1602,7 @@
         showToast(`Podés adjuntar hasta ${maxFiles} imágenes por ticket.`);
         break;
       }
-      if (!allowedMimes.includes(file.type)) {
+      if (!allowedCreationMimes.includes(file.type)) {
         showToast(`"${file.name || 'Archivo'}" no es un formato permitido (usá PNG, JPG, WebP o GIF).`);
         continue;
       }
@@ -1121,29 +1614,37 @@
       attachmentSeq += 1;
       const ext = (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
       const name = file.name && file.name.trim() ? file.name.trim() : `captura-${attachmentSeq}.${ext}`;
-      const previewUrl = URL.createObjectURL(file);
       pendingAttachments.push({
         localId: `att-${attachmentSeq}`,
         file,
         name,
         mime: file.type,
         size: file.size,
-        previewUrl
+        previewUrl: URL.createObjectURL(file),
+        status: 'pending',
+        errorMsg: '',
+        serverAttachment: null
       });
       added += 1;
     }
 
     if (added > 0) {
       renderAttachmentPreviews();
+      updateCreationSubmitState();
     }
   }
 
   function removePendingAttachment(localId) {
     const idx = pendingAttachments.findIndex(item => item.localId === localId);
     if (idx === -1) return;
+    if (pendingAttachments[idx].status === 'uploaded' && createdTicketDraft) {
+      showToast('Esta imagen ya se guardó en el ticket creado.');
+      return;
+    }
     URL.revokeObjectURL(pendingAttachments[idx].previewUrl);
     pendingAttachments.splice(idx, 1);
     renderAttachmentPreviews();
+    updateCreationSubmitState();
   }
 
   function clearPendingAttachments() {
@@ -1161,30 +1662,78 @@
 
     pendingAttachments.forEach(item => {
       const card = document.createElement('div');
-      card.className = 'attachment-preview-item';
+      card.className = `attachment-preview-item ${item.status === 'error' ? 'att-error' : item.status === 'uploaded' ? 'att-uploaded' : ''}`;
+      const canRemove = !(createdTicketDraft && item.status === 'uploaded');
+      const statusHtml = item.status === 'uploaded'
+        ? '<span class="att-status-note ok">Subida</span>'
+        : item.status === 'error'
+          ? `<span class="att-status-note fail">Pendiente: ${escapeHtml(item.errorMsg || 'Error al subir')}</span>`
+          : '';
+
       card.innerHTML = `
         <img src="${escapeHtml(item.previewUrl)}" alt="${escapeHtml(item.name)}">
-        <button type="button" class="btn-remove-attachment" data-remove-att="${escapeHtml(item.localId)}" aria-label="Quitar ${escapeHtml(item.name)}" title="Quitar imagen">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
-        </button>
+        ${canRemove ? `
+          <button type="button" class="btn-remove-attachment" data-remove-att="${escapeHtml(item.localId)}" aria-label="Quitar ${escapeHtml(item.name)}" title="Quitar imagen">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        ` : ''}
         <div class="attachment-preview-meta">
           <span class="attachment-preview-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
           <span class="attachment-preview-size">${escapeHtml(formatBytes(item.size))}</span>
+          ${statusHtml}
         </div>
       `;
-      card.querySelector('[data-remove-att]').addEventListener('click', () => removePendingAttachment(item.localId));
+      card.querySelector('[data-remove-att]')?.addEventListener('click', () => removePendingAttachment(item.localId));
       list.appendChild(card);
     });
   }
 
+  function updateCreationSubmitState() {
+    const alertBox = document.getElementById('attachmentRetryAlert');
+    const submitBtn = document.getElementById('btnSubmitTicket');
+    const titleEl = document.getElementById('ticketTitle');
+    const descEl = document.getElementById('ticketDescription');
+    const radios = document.querySelectorAll('input[name="serviceCategory"]');
+
+    if (!createdTicketDraft) {
+      alertBox.hidden = true;
+      alertBox.textContent = '';
+      submitBtn.textContent = 'ENVIAR TICKET';
+      titleEl.readOnly = false;
+      descEl.readOnly = false;
+      radios.forEach(r => { r.disabled = false; });
+      return;
+    }
+
+    titleEl.readOnly = true;
+    descEl.readOnly = true;
+    radios.forEach(r => { r.disabled = true; });
+
+    const remaining = pendingAttachments.filter(a => a.status !== 'uploaded');
+    if (remaining.length > 0) {
+      const names = remaining.map(a => `${a.name}${a.errorMsg ? ` (${a.errorMsg})` : ''}`).join(', ');
+      alertBox.hidden = false;
+      alertBox.innerHTML = `<strong>Ticket #${escapeHtml(createdTicketDraft.id)} registrado con archivos pendientes.</strong> Quedaron pendientes de carga: ${escapeHtml(names)}. Reintentá sobre este mismo ticket o quitá los archivos fallidos para confirmar el envío.`;
+      submitBtn.textContent = 'REINTENTAR ADJUNTOS';
+    } else {
+      alertBox.hidden = false;
+      alertBox.innerHTML = `<strong>Ticket #${escapeHtml(createdTicketDraft.id)} listo para confirmar.</strong> Ya no quedan imágenes pendientes de carga.`;
+      submitBtn.textContent = 'CONFIRMAR ENVÍO';
+    }
+  }
+
   function readFileAsDataUrl(file) {
     return new Promise((resolve, reject) => {
+      if (typeof window.__ED_TEST_FAIL_ATTACHMENT__ === 'function' && window.__ED_TEST_FAIL_ATTACHMENT__(file)) {
+        reject(new Error(`Error simulado al adjuntar "${file.name}".`));
+        return;
+      }
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error('No se pudo leer la imagen adjunta.'));
+      reader.onerror = () => reject(new Error(`No se pudo leer "${file.name}".`));
       reader.readAsDataURL(file);
     });
   }
@@ -1195,18 +1744,15 @@
     const triggerBtn = document.getElementById('btnTriggerAttach');
 
     triggerBtn.addEventListener('click', () => fileInput.click());
-
     fileInput.addEventListener('change', () => {
       addPendingImageFiles(fileInput.files);
       fileInput.value = '';
     });
 
     dropzone.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        if (e.target === dropzone) {
-          e.preventDefault();
-          fileInput.click();
-        }
+      if ((e.key === 'Enter' || e.key === ' ') && e.target === dropzone) {
+        e.preventDefault();
+        fileInput.click();
       }
     });
 
@@ -1219,21 +1765,16 @@
 
     ['dragleave', 'dragend'].forEach(ev => {
       dropzone.addEventListener(ev, (e) => {
-        if (!dropzone.contains(e.relatedTarget)) {
-          dropzone.classList.remove('drag-over');
-        }
+        if (!dropzone.contains(e.relatedTarget)) dropzone.classList.remove('drag-over');
       });
     });
 
     dropzone.addEventListener('drop', (e) => {
       e.preventDefault();
       dropzone.classList.remove('drag-over');
-      if (e.dataTransfer?.files?.length) {
-        addPendingImageFiles(e.dataTransfer.files);
-      }
+      if (e.dataTransfer?.files?.length) addPendingImageFiles(e.dataTransfer.files);
     });
 
-    // Pegado directo de capturas con Ctrl + V cuando el formulario está visible
     document.addEventListener('paste', (e) => {
       const formSection = document.getElementById('viewNewTicket');
       const form = document.getElementById('ticketForm');
@@ -1252,30 +1793,6 @@
         showToast(imageFiles.length === 1 ? 'Captura pegada y adjuntada.' : `${imageFiles.length} capturas pegadas y adjuntadas.`);
       }
     });
-  }
-
-  /* ========================================================================
-   * NAVEGACIÓN DE VISTAS Y ENVÍO DEL FORMULARIO (1 SOLA PANTALLA)
-   * ======================================================================== */
-  function switchView(viewName) {
-    if (online && (!signedUser || (isSystems() && viewName !== 'dashboard'))) return;
-    if (viewName === 'report' && !isReportAllowed()) return;
-
-    document.querySelectorAll('.view-section').forEach(el => el.classList.remove('active'));
-    document.querySelectorAll('.nav-btn').forEach(btn => btn.classList.remove('active'));
-
-    if (viewName === 'newTicket') {
-      document.getElementById('viewNewTicket').classList.add('active');
-      document.getElementById('tabNewTicket').classList.add('active');
-    } else if (viewName === 'dashboard') {
-      document.getElementById('viewDashboard').classList.add('active');
-      document.getElementById('tabDashboard').classList.add('active');
-      renderDashboard();
-    } else if (viewName === 'report') {
-      document.getElementById('viewReport').classList.add('active');
-      document.getElementById('tabReport').classList.add('active');
-      renderReport();
-    }
   }
 
   function validateTicketForm() {
@@ -1313,73 +1830,79 @@
 
   async function handleTicketSubmit(event) {
     event.preventDefault();
-    if (!validateTicketForm()) return;
-
-    const nowIso = argentinaNow();
-    if (!requestKey) requestKey = crypto.randomUUID();
-    const catId = document.querySelector('input[name="serviceCategory"]:checked')?.value || 'gestion_soporte';
-
-    let newTicket = {
-      id: 'ED-' + requestKey.replaceAll('-', '').slice(0, 16).toUpperCase(),
-      title: document.getElementById('ticketTitle').value.trim(),
-      requestKind: 'mantenimiento',
-      category: catId,
-      priority: 'normal',
-      status: 'Nuevo',
-      requesterName: signedUser?.name || 'Usuario El Derecho',
-      requesterEmail: signedUser?.email || '',
-      requesterArea: '',
-      affectedUrl: '',
-      evidenceUrl: '',
-      description: document.getElementById('ticketDescription').value.trim(),
-      linkedGroup: '',
-      involvesAwsOrBackups: false,
-      scopeCriteria: null,
-      estimatedHours: 0,
-      hoursLogged: 0,
-      billingMode: 'bolsa',
-      separateQuoteRef: '',
-      assignee: 'Sin asignar',
-      createdAt: nowIso,
-      firstResponseAt: '',
-      billingMonth: nowIso.slice(0, 7),
-      technicalNotes: '',
-      attachments: [],
-      workLogs: []
-    };
-
-    if (online) newTicket.requestKey = requestKey;
+    if (!createdTicketDraft && !validateTicketForm()) return;
 
     const submitBtn = document.getElementById('btnSubmitTicket');
     if (submitBtn.disabled) return;
     submitBtn.disabled = true;
 
     try {
-      if (!online && pendingAttachments.length > 0) {
-        const localAttachments = [];
-        for (const item of pendingAttachments) {
-          const dataUrl = await readFileAsDataUrl(item.file);
-          localAttachments.push({
-            id: item.localId,
-            name: item.name,
-            mime: item.mime,
-            size: item.size,
-            url: dataUrl
-          });
-        }
-        newTicket.attachments = localAttachments;
+      if (!createdTicketDraft) {
+        if (!requestKey) requestKey = crypto.randomUUID();
+        const catId = document.querySelector('input[name="serviceCategory"]:checked')?.value || 'gestion_soporte';
+        createdTicketDraft = await TicketStore.createTicket({
+          requestKey,
+          title: document.getElementById('ticketTitle').value.trim(),
+          category: catId,
+          description: document.getElementById('ticketDescription').value.trim(),
+          expectedAttachments: pendingAttachments.length
+        });
       }
 
-      newTicket = await TicketStore.save(newTicket, true);
+      const toUpload = pendingAttachments.filter(a => a.status !== 'uploaded');
+      let anyFailed = false;
 
-      if (online && pendingAttachments.length > 0) {
+      for (const item of toUpload) {
         try {
-          const savedAttachments = await uploadAttachmentsOnline(newTicket.id, pendingAttachments);
-          newTicket.attachments = savedAttachments;
-          sharedTickets = sharedTickets.map(t => (t.id === newTicket.id ? { ...t, attachments: savedAttachments } : t));
-        } catch (uploadError) {
-          showToast(uploadError.message);
+          if (online) {
+            const uploaded = await uploadSingleAttachmentOnline(createdTicketDraft.id, item, { mode: 'creation' });
+            item.status = 'uploaded';
+            item.errorMsg = '';
+            item.serverAttachment = uploaded;
+          } else {
+            const dataUrl = await readFileAsDataUrl(item.file);
+            item.status = 'uploaded';
+            item.errorMsg = '';
+            item.serverAttachment = {
+              id: item.localId,
+              name: item.name,
+              mime: item.mime,
+              size: item.size,
+              visibility: 'public',
+              url: dataUrl
+            };
+          }
+        } catch (attErr) {
+          item.status = 'error';
+          item.errorMsg = attErr.message || 'No se pudo subir la imagen.';
+          anyFailed = true;
         }
+      }
+
+      if (!online && createdTicketDraft) {
+        const list = TicketStore.getRawTickets();
+        const savedAtts = pendingAttachments.filter(a => a.status === 'uploaded' && a.serverAttachment).map(a => a.serverAttachment);
+        const updatedList = list.map(t => (t.id === createdTicketDraft.id ? { ...t, attachments: savedAtts } : t));
+        writeStorage(STORAGE.tickets, updatedList);
+        createdTicketDraft.attachments = savedAtts;
+      }
+
+      renderAttachmentPreviews();
+      updateCreationSubmitState();
+
+      if (anyFailed || pendingAttachments.some(a => a.status !== 'uploaded')) {
+        showToast('Quedaron imágenes pendientes. Reintentá sobre el mismo ticket.');
+        return;
+      }
+
+      if (online) {
+        const savedAtts = pendingAttachments.filter(a => a.serverAttachment).map(a => a.serverAttachment);
+        const confirmRes = await request(CONFIG.auth.ticketsEndpoint, 'PUT', {
+          id: createdTicketDraft.id,
+          action: 'confirm_creation_attachments'
+        });
+        createdTicketDraft = confirmRes.ticket || { ...createdTicketDraft, attachments: savedAtts };
+        sharedTickets = [createdTicketDraft, ...sharedTickets.filter(t => t.id !== createdTicketDraft.id)];
       }
     } catch (error) {
       showToast(error.message);
@@ -1388,62 +1911,130 @@
       submitBtn.disabled = false;
     }
 
-    activeMonth = newTicket.billingMonth;
+    const finalTicket = createdTicketDraft;
+    createdTicketDraft = null;
+    requestKey = null;
     currentFilter = 'todos';
     document.getElementById('searchTicketsInput').value = '';
-    document.querySelectorAll('.filter-tab').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.filter === currentFilter);
-      btn.setAttribute('aria-pressed', String(btn.dataset.filter === currentFilter));
-    });
+    syncFilterButtons();
 
-    const attachedCount = (newTicket.attachments || []).length;
+    const attachedCount = (finalTicket.attachments || []).length;
     clearPendingAttachments();
+    updateCreationSubmitState();
     updateNavCounter();
 
-    const catMeta = getCategoryMeta(newTicket.category);
+    const catMeta = getCategoryMeta(finalTicket.category);
     document.getElementById('ticketForm').style.display = 'none';
-    document.getElementById('successTicketId').textContent = `#${newTicket.id}`;
+    document.getElementById('successTicketId').textContent = `#${finalTicket.id}`;
     document.getElementById('successDetailsBox').innerHTML = `
-      <div class="summary-row"><span>Asunto:</span><strong>${escapeHtml(newTicket.title)}</strong></div>
+      <div class="summary-row"><span>Asunto:</span><strong>${escapeHtml(finalTicket.title)}</strong></div>
       <div class="summary-row"><span>Área de atención:</span><strong>${escapeHtml(catMeta.fullName)}</strong></div>
-      <div class="summary-row"><span>Solicitado por:</span><strong>${escapeHtml(newTicket.requesterName)}</strong></div>
-      <div class="summary-row"><span>Estado inicial:</span><strong>${escapeHtml(newTicket.status)}</strong></div>
+      <div class="summary-row"><span>Solicitado por:</span><strong>${escapeHtml(finalTicket.requesterName)}</strong></div>
+      <div class="summary-row"><span>Estado inicial:</span><strong>${escapeHtml(finalTicket.status)}</strong></div>
       <div class="summary-row"><span>Capturas adjuntas:</span><strong>${attachedCount === 0 ? 'Ninguna' : `${attachedCount} imagen${attachedCount > 1 ? 'es' : ''}`}</strong></div>
     `;
     document.getElementById('ticketSuccessCard').classList.add('active');
-    showToast(`Ticket #${newTicket.id} enviado correctamente.`);
+    showToast(`Ticket #${finalTicket.id} enviado correctamente.`);
   }
 
   function resetTicketForm() {
     requestKey = null;
+    createdTicketDraft = null;
     const form = document.getElementById('ticketForm');
     form.reset();
-    document.querySelectorAll('#ticketForm input, #ticketForm textarea').forEach(f => f.setCustomValidity(''));
+    document.querySelectorAll('#ticketForm input, #ticketForm textarea').forEach(f => {
+      f.setCustomValidity('');
+      f.readOnly = false;
+      f.disabled = false;
+    });
     document.getElementById('categoryError')?.classList.remove('visible');
     clearPendingAttachments();
+    updateCreationSubmitState();
     form.style.display = 'block';
     document.getElementById('ticketSuccessCard').classList.remove('active');
   }
 
   /* ========================================================================
-   * VISTA 2 & 3: PORTAL DE TICKETS, BOLSA DE HORAS Y TARJETAS DE TICKETS
+   * NAVEGACIÓN, PORTAL DE TICKETS, FILTROS MÓVILES Y TARJETAS
    * ======================================================================== */
+  function switchView(viewName) {
+    if (online && !signedUser) return;
+    if ((canManage() || isSystems()) && viewName === 'newTicket') viewName = 'dashboard';
+    if (viewName === 'report' && !isReportAllowed()) viewName = 'dashboard';
+
+    currentView = viewName;
+    document.querySelectorAll('.view-section').forEach(el => el.classList.remove('active'));
+    document.querySelectorAll('.nav-btn').forEach(btn => btn.classList.remove('active'));
+
+    if (viewName === 'newTicket') {
+      document.getElementById('viewNewTicket').classList.add('active');
+      document.getElementById('tabNewTicket').classList.add('active');
+    } else if (viewName === 'dashboard') {
+      document.getElementById('viewDashboard').classList.add('active');
+      document.getElementById('tabDashboard').classList.add('active');
+      renderDashboard();
+      requestAnimationFrame(updateFilterRailOverflow);
+    } else if (viewName === 'report') {
+      document.getElementById('viewReport').classList.add('active');
+      document.getElementById('tabReport').classList.add('active');
+      renderReport();
+    }
+  }
+
+  function syncFilterButtons() {
+    document.querySelectorAll('#dashboardFilterTabs .filter-tab').forEach(btn => {
+      const isSelected = btn.dataset.filter === currentFilter;
+      btn.classList.toggle('active', isSelected);
+      btn.setAttribute('aria-pressed', String(isSelected));
+    });
+  }
+
   function updateNavCounter() {
     const tickets = TicketStore.getTickets();
-    const activeCount = tickets.filter(t => t.status !== 'Resuelto').length;
+    const activeCount = tickets.filter(t => isActiveStatus(t.status)).length;
     document.getElementById('navTicketCount').textContent = String(activeCount);
+  }
+
+  function updateFilterRailOverflow() {
+    const tabsEl = document.getElementById('dashboardFilterTabs');
+    const hintEl = document.getElementById('filterScrollHint');
+    const prevBtn = document.getElementById('filterScrollPrev');
+    const nextBtn = document.getElementById('filterScrollNext');
+    if (!tabsEl || !hintEl || !prevBtn || !nextBtn) return;
+
+    const overflow = tabsEl.scrollWidth > tabsEl.clientWidth + 4;
+    hintEl.hidden = !overflow;
+    if (!overflow) {
+      prevBtn.hidden = true;
+      nextBtn.hidden = true;
+      return;
+    }
+    const atStart = tabsEl.scrollLeft <= 2;
+    const atEnd = tabsEl.scrollLeft + tabsEl.clientWidth >= tabsEl.scrollWidth - 2;
+    prevBtn.hidden = atStart;
+    nextBtn.hidden = atEnd;
+  }
+
+  function ticketPassesFilter(ticket, filterKey) {
+    const st = normalizeTicketStatus(ticket.status);
+    if (filterKey === 'todos') return true;
+    if (filterKey === 'pendientes') return st === 'Pendiente de revisión';
+    if (['critica', 'alta', 'normal', 'baja'].includes(filterKey)) {
+      return ticket.priority === filterKey;
+    }
+    if (filterKey === 'en_curso') return st === 'En ejecución' || st === 'En espera';
+    if (filterKey === 'resueltos') return st === 'Finalizado';
+    if (filterKey === 'sistemas_uca') return isSystemsTicket(ticket);
+    return true;
   }
 
   function renderDashboard() {
     syncMonthInputs();
+    syncFilterButtons();
     const ledger = computeMonthlyHoursLedger(activeMonth);
     const allTickets = TicketStore.getTickets();
-    const monthTickets = allTickets.filter(t =>
-      (t.billingMonth || (t.createdAt || '').slice(0, 7)) === activeMonth ||
-      (t.workLogs || []).some(e => e.date.slice(0, 7) === activeMonth)
-    );
 
-    // Barra FIFO de Bolsa de Horas
+    // Bolsa de horas según mes contable seleccionado
     const hasTerm = inTerm(activeMonth, TicketStore.openingMonth());
     document.body.classList.toggle('outside-term', !hasTerm);
     const notice = document.getElementById('dashboardContractNotice');
@@ -1453,54 +2044,44 @@
       : 'Falta confirmar el inicio del contrato. El saldo está pendiente.';
 
     document.getElementById('poolMonthLabel').textContent = formatMonthLabel(activeMonth);
-    document.getElementById('poolCarryoverDisplay').textContent = formatHours(ledger.carryoverAvailable);
-    document.getElementById('poolConsumedDisplay').textContent = formatHours(ledger.totalPoolConsumed);
+    document.getElementById('poolCarryoverDisplay').textContent = formatHoursFromMinutes(ledger.carryoverMinutes);
+    document.getElementById('poolConsumedDisplay').textContent = formatHoursFromMinutes(ledger.totalPoolConsumedMinutes);
 
     const remEl = document.getElementById('poolRemainingDisplay');
-    remEl.textContent = formatHours(ledger.totalRemaining);
-    remEl.classList.toggle('danger', ledger.excessHours > 0);
-    remEl.classList.toggle('accent', ledger.excessHours === 0);
+    remEl.textContent = formatHoursFromMinutes(ledger.totalRemainingMinutes);
+    remEl.classList.toggle('danger', ledger.excessMinutes > 0);
+    remEl.classList.toggle('accent', ledger.excessMinutes === 0);
 
-    const denom = Math.max(1, ledger.totalAvailable + ledger.excessHours);
-    document.getElementById('barCarryUsed').style.width = `${(ledger.carryUsedTotal / denom) * 100}%`;
-    document.getElementById('barCurrentUsed').style.width = `${(ledger.currentUsedTotal / denom) * 100}%`;
-    document.getElementById('barOverUsed').style.width = `${(ledger.excessHours / denom) * 100}%`;
+    const denom = Math.max(1, ledger.totalAvailableMinutes + ledger.excessMinutes);
+    document.getElementById('barCarryUsed').style.width = `${(ledger.carryUsedTotalMinutes / denom) * 100}%`;
+    document.getElementById('barCurrentUsed').style.width = `${(ledger.currentUsedTotalMinutes / denom) * 100}%`;
+    document.getElementById('barOverUsed').style.width = `${(ledger.excessMinutes / denom) * 100}%`;
 
     document.getElementById('legendCarryText').textContent =
-      `Trasladadas: ${formatHours(ledger.carryUsedTotal)} / ${formatHours(ledger.carryoverAvailable)}`;
+      `Trasladadas: ${formatHoursFromMinutes(ledger.carryUsedTotalMinutes)} / ${formatHoursFromMinutes(ledger.carryoverMinutes)}`;
     document.getElementById('legendCurrentText').textContent =
-      `Mes actual: ${formatHours(ledger.currentUsedTotal)} / ${formatHours(ledger.monthlyQuota)}`;
+      `Mes actual: ${formatHoursFromMinutes(ledger.currentUsedTotalMinutes)} / ${formatHoursFromMinutes(ledger.monthlyQuotaMinutes)}`;
     document.getElementById('legendNextCarryText').textContent =
-      `Traslado estimado próximo mes: ${formatHours(ledger.nextMonthCarryover)}`;
+      `Traslado estimado próximo mes: ${formatHoursFromMinutes(ledger.nextMonthCarryoverMinutes)}`;
     document.getElementById('legendMajorHoursText').textContent =
-      `Presupuesto aparte: ${formatHours(ledger.totalMajorHours)} · Excedente de bolsa: ${formatHours(ledger.excessHours)}`;
+      `Desarrollos aparte: ${formatHoursFromMinutes(ledger.totalMajorMinutes)} · Excedente de bolsa: ${formatHoursFromMinutes(ledger.excessMinutes)}`;
 
-    // 4 KPIs
-    document.getElementById('kpiRemainingHours').textContent = formatHours(ledger.totalRemaining);
-    document.getElementById('kpiActiveTickets').textContent =
-      String(monthTickets.filter(t => t.status !== 'Resuelto').length);
-    document.getElementById('kpiHighPriority').textContent =
-      String(monthTickets.filter(t => t.status !== 'Resuelto' && (t.priority === 'critica' || t.priority === 'alta')).length);
-    document.getElementById('kpiMajorScope').textContent =
-      String(monthTickets.filter(t => t.billingMode === 'presupuesto_aparte' || t.status === 'Presupuesto aparte').length);
+    // 3 KPIs: Saldo del mes elegido; Tickets activos y Críticos/Altos independientes del mes
+    const activeTickets = allTickets.filter(t => isActiveStatus(t.status));
+    const criticalHighActive = activeTickets.filter(t => t.priority === 'critica' || t.priority === 'alta');
+    const pendingCount = allTickets.filter(t => normalizeTicketStatus(t.status) === 'Pendiente de revisión').length;
 
-    // Filtros (5 pestañas exactas) + búsqueda
+    document.getElementById('kpiRemainingHours').textContent = formatHoursFromMinutes(ledger.totalRemainingMinutes);
+    document.getElementById('kpiActiveTickets').textContent = String(activeTickets.length);
+    document.getElementById('kpiHighPriority').textContent = String(criticalHighActive.length);
+    document.getElementById('pendingReviewCount').textContent = String(pendingCount);
+
+    // Filtros + búsqueda por número, asunto, solicitante y estado (sin filtrar por mes)
     const q = (document.getElementById('searchTicketsInput').value || '').toLowerCase().trim();
-    const filtered = monthTickets.filter(t => {
-      if (currentFilter === 'criticos' && t.priority !== 'critica' && t.priority !== 'alta') return false;
-      if (currentFilter === 'activos' && t.status === 'Resuelto') return false;
-      if (currentFilter === 'resueltos' && t.status !== 'Resuelto') return false;
-      if (
-        currentFilter === 'sistemas_uca' &&
-        !t.involvesAwsOrBackups &&
-        t.status !== 'Derivado a Sistemas UCA' &&
-        !(t.assignee || '').toLowerCase().includes('sistemas uca') &&
-        t.category !== 'infra_aws_uca'
-      ) return false;
-
+    const filtered = allTickets.filter(t => {
+      if (!ticketPassesFilter(t, currentFilter)) return false;
       if (q) {
-        const cat = getCategoryMeta(t.category);
-        const hay = `${t.id} ${t.title} ${t.description} ${t.requesterName} ${t.assignee} ${cat.label} ${t.status}`.toLowerCase();
+        const hay = `${t.id} #${t.id} ${t.title} ${t.requesterName} ${t.status}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1512,20 +2093,50 @@
 
     if (filtered.length === 0) {
       emptyState.style.display = 'block';
+      updateFilterRailOverflow();
       return;
     }
 
     emptyState.style.display = 'none';
+    const actionLabel = canManage() ? 'GESTIONAR TICKET' : 'VER DETALLE';
+
     filtered.forEach(ticket => {
+      const st = normalizeTicketStatus(ticket.status);
+      const stClass = statusTextClass(st);
+      const cat = getCategoryMeta(ticket.category);
       const prio = getPriorityMeta(ticket.priority);
-      const stClass = statusTextClass(ticket.status);
       const prClass = prioTextClass(ticket.priority);
-      const hoursInfo = ticketPeriodHoursInfo(ticket, activeMonth);
-      const assigneeText = ticket.assignee && ticket.assignee.trim() ? ticket.assignee.trim() : 'Sin asignar';
-      const isUnassigned = assigneeText === 'Sin asignar';
+
+      let priorityText = 'Pendiente';
+      if (st === 'Derivada para presupuesto' || (st === 'Cancelado' && !prio)) {
+        priorityText = 'No aplica';
+      } else if (prio) {
+        priorityText = `${prio.label} · ${prio.sla}`;
+      }
+
+      let respLabel = 'Responsable:';
+      let respText = 'Pendiente de asignación';
+      let respUnassigned = false;
+      if (st === 'Derivada para presupuesto') {
+        respLabel = 'Derivado a:';
+        respText = (ticket.derivationAreas || []).length > 0 ? formatAreaList(ticket.derivationAreas) : 'No aplica';
+      } else if (st === 'Cancelado' && !(ticket.responsibles || []).length) {
+        respText = 'No aplica';
+        respUnassigned = true;
+      } else if ((ticket.responsibles || []).length > 0) {
+        respText = formatAreaList(ticket.responsibles);
+      } else {
+        respUnassigned = true;
+      }
+
+      const totalMins = ticket.totalMinutes || 0;
+      const isDerivedNoHours = st === 'Derivada para presupuesto' && totalMins === 0;
+      const hoursText = isDerivedNoHours ? 'No aplica' : formatHoursFromMinutes(totalMins);
+      const hoursSub = isDerivedNoHours ? 'Evaluación fuera de bolsa' : 'Tiempo registrado para este ticket';
 
       const card = document.createElement('article');
       card.className = 'ticket-card';
+      card.dataset.ticketCardId = ticket.id;
       card.innerHTML = `
         <div class="card-top">
           <span class="ticket-code">#${escapeHtml(ticket.id)}</span>
@@ -1537,39 +2148,52 @@
         <div class="card-meta-list">
           <div class="meta-item">
             <span class="meta-label">Estado:</span>
-            <span class="meta-val ${escapeHtml(stClass)}">${escapeHtml(ticket.status)}</span>
+            <span class="meta-val ${escapeHtml(stClass)}">${escapeHtml(st)}</span>
           </div>
           <div class="meta-item">
             <span class="meta-label">Prioridad:</span>
-            <span class="meta-val ${escapeHtml(prClass)}">${escapeHtml(prio.label)} · ${escapeHtml(prio.sla)}</span>
+            <span class="meta-val ${escapeHtml(prClass)}">${escapeHtml(priorityText)}</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Área de atención:</span>
+            <span class="meta-val">${escapeHtml(cat.fullName)}</span>
           </div>
           <div class="meta-item">
             <span class="meta-label">Solicitado por:</span>
             <span class="meta-val">${escapeHtml(ticket.requesterName || 'Usuario UCA')}</span>
           </div>
           <div class="meta-item">
-            <span class="meta-label">Responsable:</span>
-            <span class="meta-val assignee-val ${isUnassigned ? 'unassigned' : ''}">${escapeHtml(assigneeText)}</span>
+            <span class="meta-label">${escapeHtml(respLabel)}</span>
+            <span class="meta-val assignee-val ${respUnassigned ? 'unassigned' : ''}">${escapeHtml(respText)}</span>
           </div>
-          <div class="meta-item meta-hours-row">
-            <span class="meta-label">Horas utilizadas:</span>
-            <div class="meta-hours-block">
-              <span class="meta-val">${formatHours(hoursInfo.total)}</span>
-              <span class="meta-hours-sub">${escapeHtml(hoursInfo.subnote)}</span>
+          ${!isSystems() ? `
+            <div class="meta-item meta-hours-row">
+              <span class="meta-label">Horas utilizadas:</span>
+              <div class="meta-hours-block">
+                <span class="meta-val">${escapeHtml(hoursText)}</span>
+                <span class="meta-hours-sub">${escapeHtml(hoursSub)}</span>
+              </div>
             </div>
-          </div>
+          ` : ''}
         </div>
 
-        <button type="button" class="card-btn-action">VER DETALLE</button>
+        <button type="button" class="card-btn-action">${actionLabel}</button>
       `;
 
-      card.addEventListener('click', () => openTicketDrawer(ticket.id));
+      const actionBtn = card.querySelector('.card-btn-action');
+      actionBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openTicketDrawer(ticket.id, actionBtn);
+      });
+      card.addEventListener('click', () => openTicketDrawer(ticket.id, actionBtn));
       grid.appendChild(card);
     });
+
+    updateFilterRailOverflow();
   }
 
   /* ========================================================================
-   * DRAWER NATIVO (<dialog>): CONSULTA DE DETALLE Y GESTIÓN KARÍN
+   * DRAWER NATIVO (<dialog>): REVISIÓN, GESTIÓN, CIERRES Y CONSULTA UCA
    * ======================================================================== */
   function openImageLightbox(url, name) {
     const dlg = document.getElementById('imageLightboxDialog');
@@ -1581,380 +2205,1764 @@
     dlg.showModal();
   }
 
-  function renderDrawerAttachments(ticket) {
-    const section = document.getElementById('drawerAttachmentsSection');
-    const grid = document.getElementById('drawerAttachmentsGrid');
-    const items = ticket.attachments || [];
-    grid.replaceChildren();
-    section.hidden = items.length === 0;
-    if (!items.length) return;
+  function renderAttachmentRowList(attachments) {
+    if (!attachments || attachments.length === 0) return '';
+    return `
+      <div class="drawer-att-rows">
+        ${attachments.map(att => {
+          const isImage = !att.mime || att.mime.startsWith('image/');
+          const dlUrl = att.downloadUrl || att.url;
+          return `
+            <div class="drawer-att-row">
+              <div class="drawer-att-row-info">
+                <svg class="att-file-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+                  <circle cx="8.5" cy="9.5" r="1.5"></circle>
+                  <path d="m21 15-5-5L5 20"></path>
+                </svg>
+                <span class="drawer-att-filename">${escapeHtml(att.name || 'archivo')}</span>
+              </div>
+              <div class="drawer-att-row-actions">
+                ${isImage ? `
+                  <button type="button" class="att-link-btn" data-view-url="${escapeHtml(att.url)}" data-view-name="${escapeHtml(att.name || 'Adjunto')}">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                    <span>Ver</span>
+                  </button>
+                ` : ''}
+                <a class="att-link-btn" href="${escapeHtml(dlUrl)}" download="${escapeHtml(att.name || 'adjunto')}">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                  <span>Descargar</span>
+                </a>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
 
-    items.forEach(att => {
-      const card = document.createElement('div');
-      card.className = 'drawer-attachment-card';
-
-      const trigger = document.createElement('button');
-      trigger.type = 'button';
-      trigger.className = 'drawer-attachment-trigger';
-      trigger.innerHTML = `
-        <img src="${escapeHtml(att.url)}" alt="${escapeHtml(att.name || 'Captura adjunta')}" loading="lazy">
-        <span class="drawer-attachment-name" title="${escapeHtml(att.name || 'Captura')}">${escapeHtml(att.name || 'Captura')}</span>
-      `;
-      trigger.addEventListener('click', () => openImageLightbox(att.url, att.name));
-      card.appendChild(trigger);
-
-      if (canManage()) {
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'btn-remove-attachment';
-        delBtn.title = 'Eliminar imagen adjunta';
-        delBtn.setAttribute('aria-label', `Eliminar ${att.name || 'imagen adjunta'}`);
-        delBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
-        delBtn.addEventListener('click', async (e) => {
-          e.stopPropagation();
-          await deleteTicketAttachment(ticket.id, att.id);
-        });
-        card.appendChild(delBtn);
-      }
-
-      grid.appendChild(card);
+  function bindAttachmentViewButtons(root) {
+    root.querySelectorAll('[data-view-url]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        openImageLightbox(btn.dataset.viewUrl, btn.dataset.viewName);
+      });
     });
   }
 
-  async function deleteTicketAttachment(ticketId, attId) {
-    if (!canManage()) return;
-    try {
-      if (online) {
-        await request(CONFIG.auth.attachmentsEndpoint, 'DELETE', { id: attId });
-        sharedTickets = sharedTickets.map(t => (
-          t.id === ticketId
-            ? { ...t, attachments: (t.attachments || []).filter(a => a.id !== attId) }
-            : t
-        ));
-      } else {
-        const list = TicketStore.getTickets().map(t => (
-          t.id === ticketId
-            ? { ...t, attachments: (t.attachments || []).filter(a => a.id !== attId) }
-            : t
-        ));
-        writeStorage(STORAGE.tickets, list);
-      }
-      const updated = TicketStore.getTickets().find(t => t.id === ticketId);
-      if (updated) renderDrawerAttachments(updated);
-      showToast('Imagen eliminada.');
-    } catch (error) {
-      showToast(error.message);
-    }
+  function syncDrawerStateWithTicket(ticket) {
+    const rawCurrent = online ? ticket : (TicketStore.getRawTickets().find(t => t.id === ticket.id) || ticket);
+    drawerState = createEmptyDrawerState();
+    drawerState.ticketId = ticket.id;
+    drawerState.version = online ? ticket.version : JSON.stringify(rawCurrent);
+    drawerState.reviewFrame = 'mantenimiento';
+    drawerState.reviewMaintPriority = '';
+    drawerState.reviewMaintResponsibles = [];
+    drawerState.reviewDerivAreas = [];
+    drawerState.reviewDerivReason = '';
+    drawerState.mgmtStatus = normalizeTicketStatus(ticket.status) === 'En espera' ? 'En espera' : 'En ejecución';
+    drawerState.mgmtPriority = ticket.priority || 'normal';
+    drawerState.mgmtCategory = resolveCategoryId(ticket.category);
+    drawerState.mgmtResponsibles = [...(ticket.responsibles || [])];
+    drawerState.mgmtWaitReason = ticket.waitingReason || '';
   }
 
-  function openTicketDrawer(ticketId) {
-    const ticket = TicketStore.getTickets().find(t => t.id === ticketId);
+  function openTicketDrawer(ticketId, triggerEl = null) {
+    const ticket = TicketStore.getTicketById(ticketId);
     if (!ticket) return;
-    activeTicketId = ticketId;
-    editingVersion = online ? ticket.version : JSON.stringify(ticket);
+    lastDrawerTrigger = triggerEl || document.activeElement;
+    savedPortalScrollY = window.scrollY;
+    syncDrawerStateWithTicket(ticket);
+    renderDrawerContent();
 
-    const cat = getCategoryMeta(ticket.category);
+    const dlg = document.getElementById('detailDialog');
+    if (!dlg.open) dlg.showModal();
+    document.getElementById('drawerBody').scrollTop = 0;
+    document.getElementById('drawerTicketTitle').focus();
+  }
+
+  function arraysEqual(a, b) {
+    const aa = (a || []).map(normalizeAreaKey).sort();
+    const bb = (b || []).map(normalizeAreaKey).sort();
+    return aa.length === bb.length && aa.every((v, i) => v === bb[i]);
+  }
+
+  function hasDirtyChanges(ticket) {
+    if (!ticket || !canManage()) return false;
+    const st = normalizeTicketStatus(ticket.status);
+
+    if (drawerState.activeInlinePanel === 'cancel' && drawerState.cancelReason.trim() !== '') return true;
+    if (drawerState.activeInlinePanel === 'finalize' && (drawerState.finalizeResult.trim() !== '' || drawerState.finalizeAttachment !== null)) return true;
+    if (drawerState.activeInlinePanel?.type === 'correct') {
+      const entry = (ticket.timeline || []).find(e => String(e.id) === String(drawerState.activeInlinePanel.entryId));
+      const origMins = Number(entry?.durationMinutes || 0);
+      const newMins = (Number(drawerState.correctHours) || 0) * 60 + (Number(drawerState.correctMinutes) || 0);
+      if (drawerState.correctReason.trim() !== '' || drawerState.correctDate !== (entry?.workDate || '') || newMins !== origMins) {
+        return true;
+      }
+    }
+
+    if (st === 'Pendiente de revisión') {
+      if (drawerState.reviewMaintPriority !== '' || drawerState.reviewMaintResponsibles.length > 0) return true;
+      if (drawerState.reviewDerivAreas.length > 0 || drawerState.reviewDerivReason.trim() !== '') return true;
+      if (drawerState.cancelReason.trim() !== '') return true;
+      return false;
+    }
+
+    if (st === 'En ejecución' || st === 'En espera') {
+      const mgmtDirty =
+        drawerState.mgmtStatus !== st ||
+        drawerState.mgmtPriority !== (ticket.priority || '') ||
+        drawerState.mgmtCategory !== resolveCategoryId(ticket.category) ||
+        !arraysEqual(drawerState.mgmtResponsibles, ticket.responsibles || []) ||
+        (drawerState.mgmtStatus === 'En espera' && drawerState.mgmtWaitReason.trim() !== (ticket.waitingReason || '').trim());
+
+      const updDirty =
+        drawerState.updText.trim() !== '' ||
+        drawerState.updAttachments.length > 0 ||
+        Number(drawerState.updHours) > 0 ||
+        Number(drawerState.updMinutes) > 0;
+
+      return mgmtDirty || updDirty;
+    }
+
+    return false;
+  }
+
+  function hasInlinePanelDirty(ticket) {
+    if (!ticket || !drawerState.activeInlinePanel) return false;
+    if (drawerState.activeInlinePanel === 'cancel') return drawerState.cancelReason.trim() !== '';
+    if (drawerState.activeInlinePanel === 'finalize') return drawerState.finalizeResult.trim() !== '' || drawerState.finalizeAttachment !== null;
+    if (drawerState.activeInlinePanel?.type === 'correct') {
+      const entry = (ticket.timeline || []).find(e => String(e.id) === String(drawerState.activeInlinePanel.entryId));
+      const origMins = Number(entry?.durationMinutes || 0);
+      const newMins = (Number(drawerState.correctHours) || 0) * 60 + (Number(drawerState.correctMinutes) || 0);
+      return drawerState.correctReason.trim() !== '' || drawerState.correctDate !== (entry?.workDate || '') || newMins !== origMins;
+    }
+    return false;
+  }
+
+  function showUnsavedBanner(actionDesc) {
+    drawerState.pendingExitAction = actionDesc;
+    const banner = document.getElementById('drawerUnsavedBanner');
+    banner.hidden = false;
+    const keepBtn = document.getElementById('btnKeepEditingUnsaved');
+    keepBtn.setAttribute('aria-describedby', 'drawerUnsavedMsg');
+    keepBtn.focus();
+  }
+
+  function hideUnsavedBanner() {
+    drawerState.pendingExitAction = null;
+    const banner = document.getElementById('drawerUnsavedBanner');
+    if (banner) banner.hidden = true;
+  }
+
+  function requestCloseDrawer() {
+    const ticket = TicketStore.getTicketById(drawerState.ticketId);
+    if (!canManage() || !hasDirtyChanges(ticket)) {
+      closeDrawerNow();
+      return;
+    }
+    showUnsavedBanner({ kind: 'closeDrawer' });
+  }
+
+  function closeDrawerNow() {
+    hideUnsavedBanner();
+    const closedId = drawerState.ticketId;
+    (drawerState.updAttachments || []).forEach(a => a.previewUrl && URL.revokeObjectURL(a.previewUrl));
+    if (drawerState.finalizeAttachment?.previewUrl) URL.revokeObjectURL(drawerState.finalizeAttachment.previewUrl);
+    drawerState = createEmptyDrawerState();
+    const dlg = document.getElementById('detailDialog');
+    if (dlg.open) dlg.close('');
+    requestAnimationFrame(() => {
+      const target = lastDrawerTrigger && lastDrawerTrigger.isConnected
+        ? lastDrawerTrigger
+        : document.querySelector(`[data-ticket-card-id="${CSS.escape(closedId || '')}"] .card-btn-action`);
+      if (target && typeof target.focus === 'function') {
+        target.focus({ preventScroll: true });
+      }
+      window.scrollTo({ top: savedPortalScrollY, behavior: 'instant' });
+    });
+  }
+
+  function renderOriginalRequestBlock(ticket, showOriginalAreaHint = false) {
+    const origCat = getCategoryMeta(ticket.originalCategory || ticket.category);
+    const attHtml = renderAttachmentRowList(ticket.attachments || []);
+    return `
+      <section class="drawer-section original-request-box">
+        <div class="drawer-section-title">
+          <span>SOLICITUD ORIGINAL</span>
+        </div>
+        <div class="original-meta-grid">
+          <div class="detail-item">
+            <span class="detail-label">Solicitado por</span>
+            <span class="detail-value">${escapeHtml(ticket.requesterName || 'Usuario UCA')}</span>
+          </div>
+          <div class="detail-item">
+            <span class="detail-label">Área de atención</span>
+            <span class="detail-value">${escapeHtml(origCat.fullName)}</span>
+          </div>
+          <div class="detail-item">
+            <span class="detail-label">Fecha de solicitud</span>
+            <span class="detail-value">${escapeHtml(formatDateTime(ticket.createdAt))}</span>
+          </div>
+        </div>
+        <div class="detail-item full" style="margin-top: 0.85rem;">
+          <span class="detail-label">Descripción de la solicitud</span>
+          <div class="detail-value" style="white-space: pre-wrap;">${escapeHtml(ticket.description)}</div>
+        </div>
+        ${showOriginalAreaHint && ticket.originalCategory !== ticket.category ? `
+          <p class="drawer-subtle-note" style="margin-top: 0.55rem;">Área actual en gestión: ${escapeHtml(getCategoryMeta(ticket.category).fullName)}</p>
+        ` : ''}
+        ${attHtml ? `
+          <div class="detail-item full" style="margin-top: 0.9rem;">
+            <span class="detail-label">Archivos adjuntos</span>
+            ${attHtml}
+          </div>
+        ` : ''}
+      </section>
+    `;
+  }
+
+  function renderAreaMultiChecklist(catalog, selectedAreas, prefix, customOpen, customDraft, disabled = false) {
+    const selectedKeys = new Set((selectedAreas || []).map(normalizeAreaKey));
+    return `
+      <div class="area-checklist-box" data-checklist="${escapeHtml(prefix)}">
+        ${catalog.map(area => {
+          const checked = selectedKeys.has(normalizeAreaKey(area));
+          return `
+            <label class="area-check-row">
+              <input type="checkbox" class="area-check-input" data-area-check="${escapeHtml(prefix)}" value="${escapeHtml(area)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}>
+              <span>${escapeHtml(area)}</span>
+            </label>
+          `;
+        }).join('')}
+        ${!disabled ? (
+          customOpen
+            ? `
+              <div class="add-area-inline-row">
+                <input type="text" id="${escapeHtml(prefix)}NewAreaInput" class="add-area-input" value="${escapeHtml(customDraft)}" placeholder="Nombre del área (ej. Everest)" maxlength="100" aria-label="Nombre de nueva área responsable">
+                <button type="button" class="btn btn-primary btn-compact" id="${escapeHtml(prefix)}ConfirmAddArea">Agregar</button>
+                <button type="button" class="btn btn-secondary btn-compact" id="${escapeHtml(prefix)}CancelAddArea">Cancelar</button>
+              </div>
+            `
+            : `<button type="button" class="btn-add-area-inline" data-open-add-area="${escapeHtml(prefix)}">+ Agregar área</button>`
+        ) : ''}
+      </div>
+    `;
+  }
+
+  function bindAreaChecklistEvents(container, prefix, getList, setList, getOpen, setOpen, getDraft, setDraft) {
+    container.querySelectorAll(`[data-area-check="${prefix}"]`).forEach(cb => {
+      cb.addEventListener('change', () => {
+        const current = [...getList()];
+        const val = cleanAreaName(cb.value);
+        const key = normalizeAreaKey(val);
+        if (cb.checked) {
+          if (!current.some(x => normalizeAreaKey(x) === key)) current.push(val);
+        } else {
+          const filtered = current.filter(x => normalizeAreaKey(x) !== key);
+          setList(filtered);
+          return;
+        }
+        setList(current);
+      });
+    });
+
+    container.querySelector(`[data-open-add-area="${prefix}"]`)?.addEventListener('click', () => {
+      setOpen(true);
+      renderDrawerContent();
+      document.getElementById(`${prefix}NewAreaInput`)?.focus();
+    });
+
+    const inputEl = document.getElementById(`${prefix}NewAreaInput`);
+    if (inputEl) {
+      inputEl.addEventListener('input', () => setDraft(inputEl.value));
+      inputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          document.getElementById(`${prefix}ConfirmAddArea`)?.click();
+        }
+      });
+    }
+
+    document.getElementById(`${prefix}ConfirmAddArea`)?.addEventListener('click', () => {
+      const raw = cleanAreaName(getDraft());
+      if (!raw) {
+        showToast('Escribí el nombre del área que querés agregar.');
+        document.getElementById(`${prefix}NewAreaInput`)?.focus();
+        return;
+      }
+      const key = normalizeAreaKey(raw);
+      const catalog = TicketStore.getAreaCatalog();
+      const existing = catalog.find(a => normalizeAreaKey(a) === key);
+      const chosen = existing || raw;
+      if (!existing) {
+        if (online) {
+          areaCatalog.push(chosen);
+        } else {
+          TicketStore.registerAreasLocally([chosen]);
+        }
+      }
+      const current = [...getList()];
+      if (!current.some(x => normalizeAreaKey(x) === key)) current.push(chosen);
+      setList(current);
+      setOpen(false);
+      setDraft('');
+      renderDrawerContent();
+    });
+
+    document.getElementById(`${prefix}CancelAddArea`)?.addEventListener('click', () => {
+      setOpen(false);
+      setDraft('');
+      renderDrawerContent();
+    });
+  }
+
+  function renderTimelineEntryHtml(entry, ticket, canEditTime) {
+    const isAdmin = canManage();
+    const isUpdate = entry.type === 'actualizacion';
+    const isPublic = entry.visibility === 'public';
+    const badgeLabel = isUpdate
+      ? (isPublic ? 'Visible para la UCA' : 'Nota interna')
+      : entry.type === 'derivacion'
+        ? 'Derivación · Visible para la UCA'
+        : entry.type === 'cancelacion'
+          ? 'Cancelación · Visible para la UCA'
+          : entry.type === 'finalizacion'
+            ? 'Finalización · Visible para la UCA'
+            : entry.type === 'espera'
+              ? 'En espera · Visible para la UCA'
+              : 'Evento del sistema';
+
+    const badgeClass = isUpdate && !isPublic ? 'tl-badge-internal' : isUpdate ? 'tl-badge-public' : 'tl-badge-event';
+
+    let bodyHtml = `<div class="tl-text">${escapeHtml(entry.text || '')}</div>`;
+    if (entry.type === 'gestion' && entry.metadata?.changes) {
+      const ch = entry.metadata.changes;
+      const diffs = [];
+      if (ch.estado) diffs.push(`Estado: ${ch.estado.from} → ${ch.estado.to}`);
+      if (ch.prioridad) {
+        const pFrom = getPriorityMeta(ch.prioridad.from)?.label || 'Pendiente';
+        const pTo = getPriorityMeta(ch.prioridad.to)?.label || 'Pendiente';
+        diffs.push(`Prioridad: ${pFrom} → ${pTo}`);
+      }
+      if (ch.categoria) diffs.push(`Área: ${getCategoryMeta(ch.categoria.from).fullName} → ${getCategoryMeta(ch.categoria.to).fullName}`);
+      if (ch.responsables) diffs.push(`Responsables: ${formatAreaList(ch.responsables.from)} → ${formatAreaList(ch.responsables.to)}`);
+      if (diffs.length) {
+        bodyHtml = `<div class="tl-text">${escapeHtml(diffs.join(' · '))}</div>`;
+      }
+    } else if (entry.type === 'inicio' && entry.metadata) {
+      const pLabel = getPriorityMeta(entry.metadata.prioridad)?.label || '';
+      const rLabel = formatAreaList(entry.metadata.responsables || []);
+      bodyHtml = `
+        <div class="tl-text">${escapeHtml(entry.text)}</div>
+        <div class="tl-sub-meta">Estado: En ejecución${pLabel ? ` · Prioridad: ${escapeHtml(pLabel)}` : ''}${rLabel ? ` · Responsables: ${escapeHtml(rLabel)}` : ''}</div>
+      `;
+    } else if (entry.type === 'espera') {
+      bodyHtml = `
+        <div class="tl-text"><strong>Motivo de espera:</strong> ${escapeHtml(entry.text)}</div>
+        <div class="tl-sub-meta">Estado: En espera</div>
+      `;
+    } else if (entry.type === 'derivacion') {
+      bodyHtml = `
+        <div class="tl-text">${escapeHtml(entry.text)}</div>
+        <div class="tl-sub-meta">Derivado a: ${escapeHtml(formatAreaList(entry.metadata?.areasDerivacion || ticket.derivationAreas || []))}</div>
+      `;
+    } else if (entry.type === 'correccion_horas' && entry.metadata) {
+      const m = entry.metadata;
+      const dateStr = m.prevDate === m.newDate
+        ? formatShortDate(m.newDate)
+        : `${formatShortDate(m.prevDate)} → ${formatShortDate(m.newDate)}`;
+      bodyHtml = `
+        <div class="tl-text">Se corrigió un registro de horas · Fecha: ${escapeHtml(dateStr)} · Anterior: ${escapeHtml(formatDurationHuman(m.prevMinutes))} → Nuevo: ${escapeHtml(formatDurationHuman(m.newMinutes))}</div>
+        ${isAdmin && m.reason ? `<div class="tl-sub-meta">Motivo interno: ${escapeHtml(m.reason)}</div>` : ''}
+      `;
+    }
+
+    const attHtml = renderAttachmentRowList(entry.attachments || []);
+    const mins = Number(entry.durationMinutes) || 0;
+    const hasTimeRecord = !isSystems() && (mins > 0 || (entry.corrections || []).length > 0);
+    const timeText = hasTimeRecord
+      ? formatDurationHuman(mins)
+      : (isUpdate && !isSystems() ? 'Sin horas registradas' : '');
+
+    const isCorrectingThis = isAdmin && drawerState.activeInlinePanel?.type === 'correct' && String(drawerState.activeInlinePanel.entryId) === String(entry.id);
+
+    const correctionBoxHtml = isCorrectingThis ? `
+      <div class="inline-correction-box" id="inlineCorrectionBox">
+        <div class="inline-correction-head">Corregir registro de horas</div>
+        <p class="drawer-subtle-note">Valor actual: ${escapeHtml(formatShortDate(entry.workDate))} · ${escapeHtml(formatDurationHuman(mins))}. Se conservará el historial de auditoría y se recalcularán los saldos desde el mes afectado.</p>
+        <div class="form-grid" style="margin-top: 0.65rem;">
+          <div class="form-group">
+            <label for="corrDateInput">Fecha del trabajo <span class="req">*</span></label>
+            <input type="date" id="corrDateInput" value="${escapeHtml(drawerState.correctDate)}" max="${escapeHtml(argentinaNow().slice(0, 10))}">
+          </div>
+          <div class="form-group">
+            <div class="hm-pair">
+              <div>
+                <label for="corrHoursInput">Horas</label>
+                <input type="number" id="corrHoursInput" min="0" max="500" step="1" value="${escapeHtml(drawerState.correctHours)}">
+              </div>
+              <div>
+                <label for="corrMinutesInput">Minutos</label>
+                <input type="number" id="corrMinutesInput" min="0" max="59" step="1" value="${escapeHtml(drawerState.correctMinutes)}">
+              </div>
+            </div>
+          </div>
+          <div class="form-group col-full">
+            <label for="corrReasonInput">Motivo de la corrección <span class="req">*</span></label>
+            <input type="text" id="corrReasonInput" maxlength="1000" value="${escapeHtml(drawerState.correctReason)}" placeholder="Explicá por qué se corrige este registro (auditoría interna)">
+          </div>
+        </div>
+        ${drawerState.blockError ? `<div class="inline-alert-banner danger" style="margin-top:0.65rem;">${escapeHtml(drawerState.blockError)}</div>` : ''}
+        <div class="inline-panel-actions">
+          <button type="button" class="btn btn-secondary btn-compact" id="btnCancelCorrection">Cancelar</button>
+          <button type="button" class="btn btn-primary btn-compact" id="btnSaveCorrection" ${drawerState.isBusy ? 'disabled' : ''}>Guardar corrección</button>
+        </div>
+      </div>
+    ` : '';
+
+    return `
+      <li class="timeline-row ${isUpdate && !isPublic ? 'is-internal' : ''}" data-entry-id="${escapeHtml(entry.id)}">
+        <div class="timeline-main">
+          <div class="timeline-head">
+            <span class="tl-author">${escapeHtml(entry.authorName || 'Karín')}</span>
+            <span class="tl-sep">·</span>
+            <time class="tl-date">${escapeHtml(formatTimelineDateTime(entry.createdAt))}</time>
+            ${isAdmin ? `<span class="tl-badge ${badgeClass}">${escapeHtml(badgeLabel)}</span>` : ''}
+          </div>
+          ${bodyHtml}
+          ${attHtml}
+          ${correctionBoxHtml}
+        </div>
+        ${timeText ? `
+          <div class="timeline-time-col">
+            ${hasTimeRecord ? `<span class="tl-time-label">Tiempo registrado:</span>` : ''}
+            <span class="tl-time-val ${hasTimeRecord ? 'has-hours' : ''}">${escapeHtml(timeText)}</span>
+            ${hasTimeRecord && entry.workDate ? `<span class="tl-work-date">${escapeHtml(formatShortDate(entry.workDate))}</span>` : ''}
+            ${isAdmin && canEditTime && hasTimeRecord && !entry.isLegacy && !isCorrectingThis ? `
+              <button type="button" class="btn-correct-time" data-correct-entry="${escapeHtml(entry.id)}">Corregir registro</button>
+            ` : ''}
+          </div>
+        ` : ''}
+      </li>
+    `;
+  }
+
+  function renderDrawerContent() {
+    const ticket = TicketStore.getTicketById(drawerState.ticketId);
+    if (!ticket) return;
+
+    const st = normalizeTicketStatus(ticket.status);
+    const stClass = statusTextClass(st);
     const prio = getPriorityMeta(ticket.priority);
-    const stClass = statusTextClass(ticket.status);
-    const prClass = prioTextClass(ticket.priority);
-    const hoursInfo = ticketPeriodHoursInfo(ticket, null);
-    const totalAll = hoursInfo.total;
+    const isAdmin = canManage();
 
     document.getElementById('drawerHeaderMeta').innerHTML = `
       <span class="ticket-code">#${escapeHtml(ticket.id)}</span>
-      <span class="meta-val ${escapeHtml(stClass)}" style="font-size: 0.9rem;">${escapeHtml(ticket.status)}</span>
+      <span class="status-pill-inline ${escapeHtml(stClass)}">${escapeHtml(st)}</span>
     `;
     document.getElementById('drawerTicketTitle').textContent = ticket.title;
 
-    const slaBadge = document.getElementById('drawerSlaBadge');
-    slaBadge.className = `drawer-priority-label ${prClass}`;
-    slaBadge.textContent = `Prioridad: ${prio.label} · ${prio.sla}`;
+    document.getElementById('drawerConflictBanner').hidden = !drawerState.conflictDetected;
 
-    const assigneeText = ticket.assignee && ticket.assignee.trim() ? ticket.assignee.trim() : 'Sin asignar';
-    const requesterDetail = ticket.requesterEmail && !isSystems()
-      ? `${escapeHtml(ticket.requesterName)} (${escapeHtml(ticket.requesterEmail)})`
-      : escapeHtml(ticket.requesterName || 'Usuario UCA');
+    const container = document.getElementById('drawerDynamicContent');
+    const footer = document.getElementById('drawerFooter');
 
-    document.getElementById('drawerClientDetails').innerHTML = `
-      <div class="detail-item">
-        <span class="detail-label">Solicitado por</span>
-        <span class="detail-value">${requesterDetail}</span>
-      </div>
-      <div class="detail-item">
-        <span class="detail-label">Área de atención</span>
-        <span class="detail-value">${escapeHtml(cat.fullName)}</span>
-      </div>
-      <div class="detail-item">
-        <span class="detail-label">Responsable</span>
-        <span class="detail-value" style="color: var(--karin-yellow); font-weight: 700;">${escapeHtml(assigneeText)}</span>
-      </div>
-      <div class="detail-item">
-        <span class="detail-label">Fecha de alta</span>
-        <span class="detail-value">${escapeHtml(formatDateTime(ticket.createdAt))}</span>
-      </div>
+    if (!isAdmin) {
+      renderUcaReadonlyDrawer(ticket, st, prio, container, footer);
+      return;
+    }
+
+    if (st === 'Pendiente de revisión') {
+      renderKarinPendingDrawer(ticket, container, footer);
+      return;
+    }
+
+    if (st === 'En ejecución' || st === 'En espera') {
+      renderKarinExecutionDrawer(ticket, st, prio, container, footer);
+      return;
+    }
+
+    renderKarinClosedDrawer(ticket, st, prio, container, footer);
+  }
+
+  function renderUcaReadonlyDrawer(ticket, st, prio, container, footer) {
+    const cat = getCategoryMeta(ticket.category);
+    const origCat = getCategoryMeta(ticket.originalCategory || ticket.category);
+    const totalMins = ticket.totalMinutes || 0;
+    const isDerived = st === 'Derivada para presupuesto';
+    const isCancelledUnassigned = st === 'Cancelado' && !prio && !(ticket.responsibles || []).length;
+
+    let priorityDisplay = 'Pendiente';
+    if (isDerived || isCancelledUnassigned) priorityDisplay = 'No aplica';
+    else if (prio) priorityDisplay = `${prio.label} · ${prio.sla}`;
+
+    let respLabel = isDerived ? 'Derivado a' : 'Responsables';
+    let respDisplay = 'Pendiente de asignación';
+    if (isDerived) respDisplay = (ticket.derivationAreas || []).length ? formatAreaList(ticket.derivationAreas) : 'No aplica';
+    else if (isCancelledUnassigned) respDisplay = 'No aplica';
+    else if ((ticket.responsibles || []).length) respDisplay = formatAreaList(ticket.responsibles);
+
+    const firstRespText = ticket.firstResponseAt ? formatDateTime(ticket.firstResponseAt) : 'Pendiente';
+    const hoursDisplay = isDerived && totalMins === 0 ? 'No aplica' : formatHoursFromMinutes(totalMins);
+    const hoursSub = isDerived && totalMins === 0 ? 'Evaluación fuera de bolsa' : 'Tiempo registrado para este ticket';
+
+    const attHtml = renderAttachmentRowList(ticket.attachments || []);
+    const timelineItems = ticket.timeline || [];
+
+    let closureBanner = '';
+    if (isDerived && ticket.derivationReason) {
+      closureBanner = `
+        <section class="drawer-section closure-summary-box">
+          <div class="drawer-section-title"><span>DERIVACIÓN PARA PRESUPUESTO</span></div>
+          <p><strong>Derivado a:</strong> ${escapeHtml(formatAreaList(ticket.derivationAreas || []))}</p>
+          <p style="margin-top: 0.4rem;"><strong>Motivo de la derivación:</strong> ${escapeHtml(ticket.derivationReason)}</p>
+        </section>
+      `;
+    } else if (st === 'Cancelado' && ticket.cancellationReason) {
+      closureBanner = `
+        <section class="drawer-section closure-summary-box danger">
+          <div class="drawer-section-title"><span>TICKET CANCELADO</span></div>
+          <p><strong>Motivo de cancelación:</strong> ${escapeHtml(ticket.cancellationReason)}</p>
+        </section>
+      `;
+    } else if (st === 'Finalizado' && ticket.closureResult) {
+      closureBanner = `
+        <section class="drawer-section closure-summary-box success">
+          <div class="drawer-section-title"><span>RESULTADO DEL TRABAJO</span></div>
+          <p>${escapeHtml(ticket.closureResult)}</p>
+        </section>
+      `;
+    }
+
+    container.innerHTML = `
+      <div class="drawer-view-heading">DETALLE DEL TICKET</div>
+
+      <section class="drawer-section">
+        <div class="drawer-section-title"><span>INFORMACIÓN DE LA SOLICITUD</span></div>
+        <div class="detail-grid-3">
+          <div class="detail-item">
+            <span class="detail-label">Solicitado por</span>
+            <span class="detail-value">${escapeHtml(ticket.requesterName || 'Usuario UCA')}</span>
+          </div>
+          <div class="detail-item">
+            <span class="detail-label">Área de atención</span>
+            <span class="detail-value">${escapeHtml(cat.fullName)}</span>
+          </div>
+          <div class="detail-item">
+            <span class="detail-label">${escapeHtml(respLabel)}</span>
+            <span class="detail-value">${escapeHtml(respDisplay)}</span>
+          </div>
+          <div class="detail-item">
+            <span class="detail-label">Fecha de solicitud</span>
+            <span class="detail-value">${escapeHtml(formatDateTime(ticket.createdAt))}</span>
+          </div>
+          <div class="detail-item">
+            <span class="detail-label">Prioridad</span>
+            <span class="detail-value">${escapeHtml(priorityDisplay)}${prio && !isDerived ? `<small class="detail-sub-hint">Plazo de primera respuesta</small>` : ''}</span>
+          </div>
+          ${!isSystems() ? `
+            <div class="detail-item">
+              <span class="detail-label">Primera respuesta</span>
+              <span class="detail-value">${escapeHtml(firstRespText)}</span>
+            </div>
+          ` : ''}
+          <div class="detail-item">
+            <span class="detail-label">Estado</span>
+            <span class="detail-value ${escapeHtml(statusTextClass(st))}" style="font-weight:700;">${escapeHtml(st)}</span>
+          </div>
+          ${!isSystems() ? `
+            <div class="detail-item">
+              <span class="detail-label">Horas utilizadas</span>
+              <span class="detail-value"><strong>${escapeHtml(hoursDisplay)}</strong><small class="detail-sub-hint">${escapeHtml(hoursSub)}</small></span>
+            </div>
+          ` : ''}
+        </div>
+      </section>
+
+      <section class="drawer-section">
+        <div class="drawer-section-title"><span>DESCRIPCIÓN DE LA SOLICITUD</span></div>
+        <div class="detail-value" style="white-space: pre-wrap;">${escapeHtml(ticket.description)}</div>
+        ${ticket.originalCategory !== ticket.category ? `
+          <p class="drawer-subtle-note" style="margin-top: 0.65rem;">Área seleccionada al enviar el pedido: ${escapeHtml(origCat.fullName)}</p>
+        ` : ''}
+      </section>
+
+      ${attHtml ? `
+        <section class="drawer-section">
+          <div class="drawer-section-title"><span>IMÁGENES ADJUNTAS</span></div>
+          ${attHtml}
+        </section>
+      ` : ''}
+
+      ${closureBanner}
+
+      <section class="drawer-section">
+        <div class="drawer-section-title"><span>HISTORIAL DEL TICKET</span></div>
+        <p class="drawer-subtle-note" style="margin-bottom: 0.85rem;">Actualizaciones del equipo de soporte</p>
+        ${timelineItems.length > 0
+          ? `<ul class="timeline-list">${timelineItems.map(e => renderTimelineEntryHtml(e, ticket, false)).join('')}</ul>`
+          : '<p class="drawer-subtle-note">Todavía no hay actualizaciones registradas.</p>'}
+      </section>
+
       ${!isSystems() ? `
-        <div class="detail-item">
-          <span class="detail-label">Horas utilizadas</span>
-          <span class="detail-value"><strong>${formatHours(totalAll)}</strong><br><small style="color: var(--text-muted); font-style: italic;">${escapeHtml(hoursInfo.subnote)}</small></span>
-        </div>
-        <div class="detail-item">
-          <span class="detail-label">Primera respuesta</span>
-          <span class="detail-value">${escapeHtml(formatDateTime(ticket.firstResponseAt))}</span>
+        <div class="drawer-total-box">
+          <strong>Total de horas utilizadas: ${escapeHtml(hoursDisplay)}</strong>
+          <span>${isDerived && totalMins === 0 ? 'Las derivaciones para presupuesto aparte no consumen horas de la bolsa mensual.' : 'El total incluye el trabajo registrado por soporte.'}</span>
         </div>
       ` : ''}
-      ${ticket.involvesAwsOrBackups ? `
-        <div class="detail-item full">
-          <span class="detail-label">Coordinación técnica</span>
-          <span class="detail-value">Requiere intervención o seguimiento con Sistemas UCA (AWS / Backups).</span>
+    `;
+
+    bindAttachmentViewButtons(container);
+
+    footer.innerHTML = `
+      <div></div>
+      <div class="drawer-footer-actions">
+        <button type="button" class="btn btn-secondary" id="btnCloseDrawerFooter">Cerrar</button>
+      </div>
+    `;
+    document.getElementById('btnCloseDrawerFooter').addEventListener('click', requestCloseDrawer);
+  }
+
+  function renderKarinPendingDrawer(ticket, container, footer) {
+    const catalog = TicketStore.getAreaCatalog();
+    const isDeriv = drawerState.reviewFrame === 'presupuesto_aparte';
+    const isCancelOpen = drawerState.activeInlinePanel === 'cancel';
+    const formLocked = isCancelOpen || drawerState.isBusy;
+
+    container.innerHTML = `
+      <div class="drawer-view-heading">REVISIÓN DE SOLICITUD</div>
+
+      ${renderOriginalRequestBlock(ticket)}
+
+      <section class="drawer-section ${formLocked ? 'is-muted-readonly' : ''}">
+        <div class="form-group">
+          <span class="field-label">ENCUADRE DE LA SOLICITUD <span class="req">*</span></span>
+          <div class="frame-choice-grid" role="radiogroup" aria-label="Encuadre de la solicitud">
+            <label class="frame-choice-card ${!isDeriv ? 'selected' : ''}">
+              <input type="radio" name="reviewFrame" value="mantenimiento" ${!isDeriv ? 'checked' : ''} ${formLocked ? 'disabled' : ''}>
+              <span>
+                <strong>Dentro del mantenimiento</strong>
+                <small>Se gestiona dentro de la bolsa mensual.</small>
+              </span>
+            </label>
+            <label class="frame-choice-card ${isDeriv ? 'selected' : ''}">
+              <input type="radio" name="reviewFrame" value="presupuesto_aparte" ${isDeriv ? 'checked' : ''} ${formLocked ? 'disabled' : ''}>
+              <span>
+                <strong>Requiere presupuesto aparte</strong>
+                <small>Se deriva para evaluar alcance y presupuesto.</small>
+              </span>
+            </label>
+          </div>
         </div>
-      ` : ''}
-      <div class="detail-item full">
-        <span class="detail-label">Descripción de la solicitud</span>
-        <span class="detail-value" style="white-space: pre-wrap;">${escapeHtml(ticket.description)}</span>
+
+        ${!isDeriv ? `
+          <div style="margin-top: 1.25rem;">
+            <span class="field-label">PRIORIDAD <span class="req">*</span></span>
+            <div class="priority-card-grid" role="radiogroup" aria-label="Prioridad de primera respuesta">
+              ${CONFIG.priorities.map(p => `
+                <label class="priority-choice-card ${drawerState.reviewMaintPriority === p.id ? 'selected' : ''}">
+                  <input type="radio" name="reviewPriority" value="${escapeHtml(p.id)}" ${drawerState.reviewMaintPriority === p.id ? 'checked' : ''} ${formLocked ? 'disabled' : ''}>
+                  <span>
+                    <strong>${escapeHtml(p.label.toUpperCase())}</strong>
+                    <small>${escapeHtml(p.sla.toUpperCase())}</small>
+                  </span>
+                </label>
+              `).join('')}
+            </div>
+            <p class="drawer-subtle-note" style="margin-top: 0.4rem;">Los plazos corresponden a la primera respuesta.</p>
+          </div>
+
+          <div style="margin-top: 1.25rem;">
+            <span class="field-label">ÁREAS RESPONSABLES <span class="req">*</span></span>
+            ${renderAreaMultiChecklist(catalog, drawerState.reviewMaintResponsibles, 'revMaint', drawerState.reviewCustomAreaOpen, drawerState.reviewCustomAreaDraft, formLocked)}
+          </div>
+        ` : `
+          <div style="margin-top: 1.35rem;">
+            <h3 class="drawer-sub-heading">DERIVACIÓN PARA PRESUPUESTO</h3>
+            <span class="field-label">ÁREA DE DERIVACIÓN <span class="req">*</span></span>
+            <p class="drawer-subtle-note" style="margin-bottom: 0.45rem;">Seleccioná una o más áreas.</p>
+            ${renderAreaMultiChecklist(catalog, drawerState.reviewDerivAreas, 'revDeriv', drawerState.reviewCustomAreaOpen, drawerState.reviewCustomAreaDraft, formLocked)}
+
+            <div class="form-group" style="margin-top: 1.15rem;">
+              <label for="reviewDerivReasonInput">MOTIVO DE LA DERIVACIÓN <span class="req">*</span></label>
+              <span class="field-hint">Será visible para la UCA.</span>
+              <textarea id="reviewDerivReasonInput" maxlength="4000" placeholder="Explicá por qué esta solicitud requiere evaluación y presupuesto aparte." ${formLocked ? 'disabled' : ''}>${escapeHtml(drawerState.reviewDerivReason)}</textarea>
+              <p class="drawer-subtle-note">No descuenta horas de la bolsa mensual. La derivación no implica la aprobación del presupuesto.</p>
+            </div>
+          </div>
+        `}
+
+        ${!isCancelOpen && drawerState.blockError ? `<div class="inline-alert-banner danger" style="margin-top: 1rem;">${escapeHtml(drawerState.blockError)}</div>` : ''}
+      </section>
+
+      ${isCancelOpen ? renderInlineCancelBlock(ticket) : ''}
+    `;
+
+    bindAttachmentViewButtons(container);
+
+    if (!formLocked) {
+      container.querySelectorAll('input[name="reviewFrame"]').forEach(r => {
+        r.addEventListener('change', () => {
+          drawerState.reviewFrame = r.value;
+          drawerState.reviewCustomAreaOpen = false;
+          drawerState.blockError = '';
+          renderDrawerContent();
+        });
+      });
+
+      container.querySelectorAll('input[name="reviewPriority"]').forEach(r => {
+        r.addEventListener('change', () => {
+          drawerState.reviewMaintPriority = r.value;
+          drawerState.blockError = '';
+          renderDrawerContent();
+        });
+      });
+
+      if (!isDeriv) {
+        bindAreaChecklistEvents(
+          container, 'revMaint',
+          () => drawerState.reviewMaintResponsibles,
+          v => { drawerState.reviewMaintResponsibles = v; },
+          () => drawerState.reviewCustomAreaOpen,
+          v => { drawerState.reviewCustomAreaOpen = v; },
+          () => drawerState.reviewCustomAreaDraft,
+          v => { drawerState.reviewCustomAreaDraft = v; }
+        );
+      } else {
+        bindAreaChecklistEvents(
+          container, 'revDeriv',
+          () => drawerState.reviewDerivAreas,
+          v => { drawerState.reviewDerivAreas = v; },
+          () => drawerState.reviewCustomAreaOpen,
+          v => { drawerState.reviewCustomAreaOpen = v; },
+          () => drawerState.reviewCustomAreaDraft,
+          v => { drawerState.reviewCustomAreaDraft = v; }
+        );
+        document.getElementById('reviewDerivReasonInput')?.addEventListener('input', (e) => {
+          drawerState.reviewDerivReason = e.target.value;
+          drawerState.blockError = '';
+        });
+      }
+    }
+
+    if (isCancelOpen) {
+      bindInlineCancelEvents(ticket, footer);
+      return;
+    }
+
+    footer.innerHTML = `
+      <div class="drawer-footer-left">
+        <button type="button" class="btn btn-danger-square" id="btnOpenCancelBlock">Cancelar ticket</button>
+        <span class="drawer-footer-hint">${!isDeriv ? 'Al iniciar, el estado pasa a <strong>En ejecución</strong>.' : 'Estado al confirmar: <strong>Derivada para presupuesto</strong>'}</span>
+      </div>
+      <div class="drawer-footer-actions">
+        ${!isDeriv
+          ? `<button type="button" class="btn btn-primary" id="btnStartMaintenance" ${drawerState.isBusy ? 'disabled' : ''}>INICIAR SOLICITUD</button>`
+          : `<button type="button" class="btn btn-primary" id="btnDeriveBudget" ${drawerState.isBusy ? 'disabled' : ''}>DERIVAR Y CERRAR SOLICITUD</button>`
+        }
       </div>
     `;
 
-    renderDrawerAttachments(ticket);
-
-    // Historial de intervenciones
-    document.getElementById('workDate').value = argentinaNow().slice(0, 10);
-    document.getElementById('workDate').max = argentinaNow().slice(0, 10);
-    document.getElementById('workHours').value = '';
-    document.getElementById('workDescription').value = '';
-    document.getElementById('workAssignee').value = assigneeText === 'Sin asignar' ? '' : assigneeText;
-    document.getElementById('workMode').value = ticket.billingMode || 'bolsa';
-
-    const workHistoryEl = document.getElementById('workHistory');
-    workHistoryEl.replaceChildren();
-    for (const w of ticket.workLogs || []) {
-      const li = document.createElement('li');
-      li.textContent = [
-        formatShortDate(w.date + 'T12:00'),
-        w.description,
-        w.assignee,
-        formatHours(w.hours),
-        billingLabel(w.billingMode)
-      ].join(' · ');
-      workHistoryEl.appendChild(li);
-    }
-
-    // Evaluador de alcance y gestión interna (solo visibles para admin)
-    document.getElementById('editRequestKind').value = ticket.requestKind || 'mantenimiento';
-    document.getElementById('editEstimatedHours').value = Number(ticket.estimatedHours) || 0;
-    const crit = ticket.scopeCriteria || {};
-    CONFIG.scopeCriteria.forEach(c => {
-      const cb = document.getElementById(`crit_${c.id}`);
-      if (cb) cb.checked = Boolean(crit[c.id]);
+    document.getElementById('btnOpenCancelBlock').addEventListener('click', () => {
+      drawerState.activeInlinePanel = 'cancel';
+      drawerState.blockError = '';
+      renderDrawerContent();
+      document.getElementById('inlineCancelBox')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      document.getElementById('cancelReasonInput')?.focus();
     });
-    refreshDrawerScopeVerdict();
 
-    document.getElementById('editStatus').value = ticket.status || 'Nuevo';
-    document.getElementById('editPriority').value = ticket.priority || 'normal';
-    document.getElementById('editCategory').value = resolveCategoryId(ticket.category);
-    document.getElementById('editAssignee').value = ticket.assignee || 'Sin asignar';
-    document.getElementById('editHoursLogged').value = Number(ticket.hoursLogged) || 0;
-    document.getElementById('editBillingMonth').value = ticket.billingMonth || activeMonth;
-    document.getElementById('editBillingMode').value = ticket.billingMode || 'bolsa';
-    document.getElementById('editFirstResponseAt').value = ticket.firstResponseAt || '';
-    document.getElementById('editLinkedGroup').value = ticket.linkedGroup || '';
-    document.getElementById('editSeparateQuoteRef').value = ticket.separateQuoteRef || '';
-    document.getElementById('editInvolvesAws').checked = Boolean(ticket.involvesAwsOrBackups);
-    document.getElementById('editTechnicalNotes').value = ticket.technicalNotes || '';
-
-    document.getElementById('editHoursLogged').closest('.form-group').hidden = !Number(ticket.hoursLogged);
-    document.getElementById('editBillingMonth').closest('.form-group').hidden = !Number(ticket.hoursLogged);
-
-    document.getElementById('detailDialog').showModal();
+    document.getElementById('btnStartMaintenance')?.addEventListener('click', () => submitStartMaintenance(ticket));
+    document.getElementById('btnDeriveBudget')?.addEventListener('click', () => submitDeriveBudget(ticket));
   }
 
-  function refreshDrawerScopeVerdict() {
-    const kind = document.getElementById('editRequestKind').value;
-    const estHours = Number(document.getElementById('editEstimatedHours').value) || 0;
-    const container = document.getElementById('scopeCriteriaContainer');
+  function renderKarinExecutionDrawer(ticket, st, prio, container, footer) {
+    const catalog = TicketStore.getAreaCatalog();
+    const totalMins = ticket.totalMinutes || 0;
+    const isCancelOpen = drawerState.activeInlinePanel === 'cancel';
+    const isFinalizeOpen = drawerState.activeInlinePanel === 'finalize';
+    const closingOpen = isCancelOpen || isFinalizeOpen;
+    const blocksLocked = closingOpen || drawerState.isBusy;
+    const timelineItems = ticket.timeline || [];
 
-    const withinSixCb = document.getElementById('crit_withinSixHours');
-    if (withinSixCb && estHours > CONFIG.contract.minorAdjustmentMaxHours) {
-      withinSixCb.checked = false;
+    container.innerHTML = `
+      <div class="drawer-view-heading">GESTIÓN DEL TICKET</div>
+
+      ${renderOriginalRequestBlock(ticket, true)}
+
+      ${closingOpen ? `
+        <section class="drawer-section">
+          <div class="detail-grid-4">
+            <div class="detail-item"><span class="detail-label">Estado</span><span class="detail-value ${escapeHtml(statusTextClass(st))}" style="font-weight:700;">${escapeHtml(st)}</span></div>
+            <div class="detail-item"><span class="detail-label">Prioridad</span><span class="detail-value">${prio ? escapeHtml(`${prio.label} · ${prio.sla}`) : 'Pendiente'}</span></div>
+            <div class="detail-item"><span class="detail-label">Responsables</span><span class="detail-value">${escapeHtml(formatAreaList(ticket.responsibles || []))}</span></div>
+            <div class="detail-item"><span class="detail-label">Horas utilizadas</span><span class="detail-value"><strong>${escapeHtml(formatHoursFromMinutes(totalMins))}</strong></span></div>
+          </div>
+        </section>
+      ` : `
+        <div class="drawer-exec-grid">
+          <section class="drawer-section">
+            <div class="drawer-section-title"><span>REGISTRAR ACTUALIZACIÓN</span></div>
+
+            <div class="form-group">
+              <span class="field-label">VISIBILIDAD</span>
+              <div class="visibility-radios" role="radiogroup" aria-label="Visibilidad de la actualización">
+                <label class="radio-inline-label">
+                  <input type="radio" name="updVisibility" value="public" ${drawerState.updVisibility === 'public' ? 'checked' : ''} ${blocksLocked ? 'disabled' : ''}>
+                  <span>Visible para la UCA</span>
+                </label>
+                <label class="radio-inline-label">
+                  <input type="radio" name="updVisibility" value="internal" ${drawerState.updVisibility === 'internal' ? 'checked' : ''} ${blocksLocked ? 'disabled' : ''}>
+                  <span>Solo equipo interno</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="form-group" style="margin-top: 0.9rem;">
+              <label for="updTextInput">DETALLE DE LA ACTUALIZACIÓN <span class="req">*</span></label>
+              <textarea id="updTextInput" maxlength="8000" placeholder="Contá qué se hizo, qué falta o qué necesitás confirmar." ${blocksLocked ? 'disabled' : ''}>${escapeHtml(drawerState.updText)}</textarea>
+            </div>
+
+            <div class="form-group" style="margin-top: 0.75rem;">
+              <input type="file" id="updFileInput" class="visually-hidden" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf" multiple>
+              <button type="button" class="btn-inline-attach" id="btnUpdAttach" ${blocksLocked ? 'disabled' : ''}>+ Adjuntar archivo</button>
+              ${drawerState.updAttachments.length ? `
+                <div class="staged-files-list">
+                  ${drawerState.updAttachments.map(a => `
+                    <div class="staged-file-chip ${a.status === 'error' ? 'is-error' : a.status === 'uploaded' ? 'is-ok' : ''}">
+                      <span>${escapeHtml(a.name)} (${escapeHtml(formatBytes(a.size))})${a.status === 'error' ? ` — Error: ${escapeHtml(a.errorMsg)}` : a.status === 'uploaded' ? ' — Listo' : ''}</span>
+                      ${a.status !== 'uploaded' ? `<button type="button" class="btn-chip-remove" data-rm-upd-att="${escapeHtml(a.localId)}" aria-label="Quitar ${escapeHtml(a.name)}">×</button>` : ''}
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
+            </div>
+
+            <div class="form-group" style="margin-top: 0.95rem;">
+              <span class="field-label">TIEMPO (OPCIONAL)</span>
+              <div class="time-row-3">
+                <div>
+                  <label for="updDateInput" class="mini-label">Fecha</label>
+                  <input type="date" id="updDateInput" value="${escapeHtml(drawerState.updWorkDate)}" max="${escapeHtml(argentinaNow().slice(0, 10))}" ${blocksLocked ? 'disabled' : ''}>
+                </div>
+                <div>
+                  <label for="updHoursInput" class="mini-label">Horas</label>
+                  <input type="number" id="updHoursInput" min="0" max="500" step="1" value="${escapeHtml(drawerState.updHours)}" ${blocksLocked ? 'disabled' : ''}>
+                </div>
+                <div>
+                  <label for="updMinutesInput" class="mini-label">Minutos</label>
+                  <input type="number" id="updMinutesInput" min="0" max="59" step="1" value="${escapeHtml(drawerState.updMinutes)}" ${blocksLocked ? 'disabled' : ''}>
+                </div>
+              </div>
+              <span class="field-hint">Dejalo en cero si solo estás informando un avance.</span>
+            </div>
+
+            ${drawerState.blockError && drawerState.blockErrorTarget === 'update' ? `<div class="inline-alert-banner danger" style="margin-top:0.75rem;">${escapeHtml(drawerState.blockError)}</div>` : ''}
+
+            <div style="display:flex; justify-content:flex-end; margin-top: 1rem;">
+              <button type="button" class="btn btn-primary btn-compact" id="btnSaveUpdate" ${blocksLocked ? 'disabled' : ''}>GUARDAR ACTUALIZACIÓN</button>
+            </div>
+          </section>
+
+          <div class="drawer-right-col">
+            <section class="drawer-section">
+              <div class="drawer-section-title"><span>GESTIÓN</span></div>
+              <div class="form-group">
+                <label for="mgmtStatusSelect">ESTADO</label>
+                <select id="mgmtStatusSelect" ${blocksLocked ? 'disabled' : ''}>
+                  <option value="En ejecución" ${drawerState.mgmtStatus === 'En ejecución' ? 'selected' : ''}>En ejecución</option>
+                  <option value="En espera" ${drawerState.mgmtStatus === 'En espera' ? 'selected' : ''}>En espera</option>
+                </select>
+              </div>
+
+              ${drawerState.mgmtStatus === 'En espera' ? `
+                <div class="form-group" style="margin-top: 0.75rem;">
+                  <label for="mgmtWaitReasonInput">MOTIVO DE LA ESPERA <span class="req">*</span></label>
+                  <span class="field-hint">Será visible para la UCA.</span>
+                  <textarea id="mgmtWaitReasonInput" rows="2" maxlength="4000" placeholder="Explicá qué falta o qué respuesta se espera." ${blocksLocked ? 'disabled' : ''}>${escapeHtml(drawerState.mgmtWaitReason)}</textarea>
+                </div>
+              ` : ''}
+
+              <div class="form-group" style="margin-top: 0.75rem;">
+                <label for="mgmtPrioritySelect">PRIORIDAD</label>
+                <select id="mgmtPrioritySelect" ${blocksLocked ? 'disabled' : ''}>
+                  ${CONFIG.priorities.map(p => `<option value="${escapeHtml(p.id)}" ${drawerState.mgmtPriority === p.id ? 'selected' : ''}>${escapeHtml(p.label)} · ${escapeHtml(p.sla)}</option>`).join('')}
+                </select>
+              </div>
+
+              <div class="form-group" style="margin-top: 0.75rem;">
+                <label for="mgmtCategorySelect">ÁREA DE ATENCIÓN</label>
+                <select id="mgmtCategorySelect" ${blocksLocked ? 'disabled' : ''}>
+                  ${CONFIG.serviceCategories.map(c => `<option value="${escapeHtml(c.id)}" ${drawerState.mgmtCategory === c.id ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}
+                </select>
+              </div>
+
+              <div class="form-group" style="margin-top: 0.75rem;">
+                <span class="field-label">ÁREAS RESPONSABLES</span>
+                ${renderAreaMultiChecklist(catalog, drawerState.mgmtResponsibles, 'mgmt', drawerState.mgmtCustomAreaOpen, drawerState.mgmtCustomAreaDraft, blocksLocked)}
+              </div>
+
+              ${drawerState.blockError && drawerState.blockErrorTarget === 'mgmt' ? `<div class="inline-alert-banner danger" style="margin-top:0.75rem;">${escapeHtml(drawerState.blockError)}</div>` : ''}
+
+              <div style="display:flex; justify-content:flex-end; margin-top: 0.9rem;">
+                <button type="button" class="btn btn-secondary btn-compact" id="btnSaveManagement" ${blocksLocked ? 'disabled' : ''}>GUARDAR GESTIÓN</button>
+              </div>
+            </section>
+
+            <section class="drawer-section drawer-hours-card">
+              <div class="drawer-section-title" style="margin-bottom:0.35rem;"><span>HORAS UTILIZADAS</span></div>
+              <div class="drawer-hours-big">${escapeHtml(formatHoursFromMinutes(totalMins))}</div>
+              <p class="drawer-subtle-note">Tiempo registrado para este ticket</p>
+            </section>
+          </div>
+        </div>
+      `}
+
+      <section class="drawer-section">
+        <div class="drawer-section-title"><span>HISTORIAL</span></div>
+        ${timelineItems.length > 0
+          ? `<ul class="timeline-list">${timelineItems.map(e => renderTimelineEntryHtml(e, ticket, !closingOpen)).join('')}</ul>`
+          : '<p class="drawer-subtle-note">Todavía no se registraron actualizaciones.</p>'}
+      </section>
+
+      ${isCancelOpen ? renderInlineCancelBlock(ticket) : ''}
+      ${isFinalizeOpen ? renderInlineFinalizeBlock(ticket) : ''}
+    `;
+
+    bindAttachmentViewButtons(container);
+    bindTimelineCorrectionButtons(container, ticket);
+
+    if (!closingOpen) {
+      container.querySelectorAll('input[name="updVisibility"]').forEach(r => {
+        r.addEventListener('change', () => {
+          drawerState.updVisibility = r.value;
+        });
+      });
+
+      document.getElementById('updTextInput')?.addEventListener('input', (e) => {
+        drawerState.updText = e.target.value;
+        if (drawerState.blockErrorTarget === 'update') drawerState.blockError = '';
+      });
+      document.getElementById('updDateInput')?.addEventListener('change', (e) => {
+        drawerState.updWorkDate = e.target.value;
+      });
+      document.getElementById('updHoursInput')?.addEventListener('input', (e) => {
+        drawerState.updHours = e.target.value;
+      });
+      document.getElementById('updMinutesInput')?.addEventListener('input', (e) => {
+        drawerState.updMinutes = e.target.value;
+      });
+
+      const updFileInput = document.getElementById('updFileInput');
+      document.getElementById('btnUpdAttach')?.addEventListener('click', () => updFileInput?.click());
+      updFileInput?.addEventListener('change', () => {
+        const files = [...(updFileInput.files || [])];
+        for (const f of files) {
+          if (drawerState.updAttachments.length >= CONFIG.attachments.maxFiles) {
+            showToast(`Podés adjuntar hasta ${CONFIG.attachments.maxFiles} archivos por actualización.`);
+            break;
+          }
+          if (!CONFIG.attachments.allowedUpdateMimes.includes(f.type)) {
+            showToast(`"${f.name}" no es un formato permitido (PNG, JPG, WebP, GIF o PDF).`);
+            continue;
+          }
+          if (f.size <= 0 || f.size > CONFIG.attachments.maxBytesPerFile) {
+            showToast(`"${f.name}" supera el límite de 5 MB.`);
+            continue;
+          }
+          attachmentSeq += 1;
+          drawerState.updAttachments.push({
+            localId: `upd-att-${attachmentSeq}`,
+            file: f,
+            name: f.name || `adjunto-${attachmentSeq}`,
+            mime: f.type,
+            size: f.size,
+            previewUrl: URL.createObjectURL(f),
+            status: 'pending',
+            errorMsg: '',
+            stagedId: null
+          });
+        }
+        updFileInput.value = '';
+        renderDrawerContent();
+      });
+
+      container.querySelectorAll('[data-rm-upd-att]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.rmUpdAtt;
+          const idx = drawerState.updAttachments.findIndex(a => a.localId === id);
+          if (idx !== -1) {
+            URL.revokeObjectURL(drawerState.updAttachments[idx].previewUrl);
+            drawerState.updAttachments.splice(idx, 1);
+            renderDrawerContent();
+          }
+        });
+      });
+
+      document.getElementById('mgmtStatusSelect')?.addEventListener('change', (e) => {
+        drawerState.mgmtStatus = e.target.value;
+        drawerState.blockError = '';
+        renderDrawerContent();
+      });
+      document.getElementById('mgmtWaitReasonInput')?.addEventListener('input', (e) => {
+        drawerState.mgmtWaitReason = e.target.value;
+      });
+      document.getElementById('mgmtPrioritySelect')?.addEventListener('change', (e) => {
+        drawerState.mgmtPriority = e.target.value;
+      });
+      document.getElementById('mgmtCategorySelect')?.addEventListener('change', (e) => {
+        drawerState.mgmtCategory = e.target.value;
+      });
+
+      bindAreaChecklistEvents(
+        container, 'mgmt',
+        () => drawerState.mgmtResponsibles,
+        v => { drawerState.mgmtResponsibles = v; },
+        () => drawerState.mgmtCustomAreaOpen,
+        v => { drawerState.mgmtCustomAreaOpen = v; },
+        () => drawerState.mgmtCustomAreaDraft,
+        v => { drawerState.mgmtCustomAreaDraft = v; }
+      );
+
+      document.getElementById('btnSaveManagement')?.addEventListener('click', () => submitManagementUpdate(ticket));
+      document.getElementById('btnSaveUpdate')?.addEventListener('click', () => submitAddUpdate(ticket));
     }
 
-    container.style.display = kind === 'mejora' ? 'flex' : 'none';
-
-    const criteria = {};
-    CONFIG.scopeCriteria.forEach(c => {
-      const cb = document.getElementById(`crit_${c.id}`);
-      criteria[c.id] = cb ? cb.checked : true;
-    });
-
-    const current = TicketStore.getTickets().find(t => t.id === activeTicketId);
-    const result = evaluateScope(kind, criteria, estHours, current);
-    const banner = document.getElementById('scopeVerdictBanner');
-    banner.className = `scope-verdict-banner ${result.bannerClass}`;
-    banner.innerHTML = `<strong>${escapeHtml(result.label)}:</strong> ${escapeHtml(result.message)}`;
-  }
-
-  async function saveDrawerTicketChanges() {
-    if (!activeTicketId || !canManage()) return;
-    for (const field of document.querySelectorAll('#detailDialog input, #detailDialog select, #detailDialog textarea')) {
-      if (field.closest('[hidden]') || field.disabled) continue;
-      if (!field.reportValidity()) return;
-    }
-
-    const tickets = [...TicketStore.getTickets()];
-    const idx = tickets.findIndex(t => t.id === activeTicketId);
-    if (idx === -1) return;
-
-    const criteria = {};
-    CONFIG.scopeCriteria.forEach(c => {
-      const cb = document.getElementById(`crit_${c.id}`);
-      criteria[c.id] = cb ? cb.checked : true;
-    });
-
-    const t = { ...tickets[idx] };
-    if (online) t.version = editingVersion;
-    t.requestKind = document.getElementById('editRequestKind').value;
-    t.estimatedHours = Math.max(0, Number(document.getElementById('editEstimatedHours').value) || 0);
-    t.scopeCriteria = criteria;
-    t.status = document.getElementById('editStatus').value;
-    t.priority = document.getElementById('editPriority').value;
-    t.category = document.getElementById('editCategory').value;
-    t.assignee = document.getElementById('editAssignee').value.trim() || 'Sin asignar';
-    t.hoursLogged = Math.max(0, Number(document.getElementById('editHoursLogged').value) || 0);
-    t.billingMonth = document.getElementById('editBillingMonth').value || activeMonth;
-    t.billingMode = document.getElementById('editBillingMode').value;
-    t.firstResponseAt = document.getElementById('editFirstResponseAt').value;
-    t.linkedGroup = document.getElementById('editLinkedGroup').value.trim();
-    t.separateQuoteRef = document.getElementById('editSeparateQuoteRef').value.trim();
-    t.involvesAwsOrBackups = document.getElementById('editInvolvesAws').checked
-      || t.status === 'Derivado a Sistemas UCA'
-      || t.assignee.toLowerCase().includes('sistemas uca');
-    t.technicalNotes = document.getElementById('editTechnicalNotes').value.trim();
-
-    const workHours = Number(document.getElementById('workHours').value);
-    const description = document.getElementById('workDescription').value.trim();
-    if (workHours || description) {
-      const date = document.getElementById('workDate').value;
-      const assignee = document.getElementById('workAssignee').value.trim() || (t.assignee !== 'Sin asignar' ? t.assignee : '');
-      const billingMode = document.getElementById('workMode').value;
-      if (!date || date > argentinaNow().slice(0, 10) || !workHours || !description || !assignee) {
-        showToast('Para registrar la intervención completá fecha, tarea, responsable y horas.');
-        return;
-      }
-      if (billingMode === 'bolsa' && !inTerm(date.slice(0, 7), TicketStore.openingMonth())) {
-        showToast('La fecha debe estar dentro de la vigencia acordada para imputar a la bolsa.');
-        return;
-      }
-      t.newWork = {
-        date,
-        description,
-        assignee,
-        billingMode,
-        hours: workHours,
-        status: t.status,
-        quoteRef: t.separateQuoteRef
-      };
-    }
-
-    const scope = evaluateScope(t.requestKind, criteria, t.estimatedHours, t);
-    if (t.firstResponseAt && (t.firstResponseAt < t.createdAt || t.firstResponseAt > argentinaNow())) {
-      showToast('La primera respuesta debe estar entre el alta y el momento actual.');
+    if (isCancelOpen) {
+      bindInlineCancelEvents(ticket, footer);
       return;
     }
-    if (t.requestKind === 'mejora' && scope.classification !== 'menor') {
-      if ((t.hoursLogged > 0 && t.billingMode === 'bolsa') || t.newWork?.billingMode === 'bolsa') {
-        showToast('Revisá el alcance antes de imputar esta mejora a la bolsa.');
-        return;
-      }
-      if (['En ejecución', 'En pruebas / QA', 'Resuelto'].includes(t.status) && (!t.estimatedHours || t.billingMode !== 'presupuesto_aparte' || !t.separateQuoteRef)) {
-        showToast('Registrá la estimación, la imputación aparte y la referencia a la conformidad de la UCA.');
-        return;
-      }
-    }
 
-    const button = document.getElementById('btnSaveTicketChanges');
-    if (button.disabled) return;
-    button.disabled = true;
-    try {
-      await TicketStore.save(t, false);
-    } catch (error) {
-      showToast(error.message);
-      if (online && signedUser) {
-        try { await loadSharedTickets(); renderDashboard(); } catch {}
-      }
+    if (isFinalizeOpen) {
+      bindInlineFinalizeEvents(ticket, footer);
       return;
-    } finally {
-      button.disabled = false;
     }
 
-    updateNavCounter();
-    renderDashboard();
-    if (isReportAllowed()) renderReport();
-    document.getElementById('detailDialog').close('');
-    showToast(`Cambios guardados en #${t.id}.`);
+    footer.innerHTML = `
+      <div class="drawer-footer-left">
+        <button type="button" class="btn btn-danger-square" id="btnOpenCancelBlock">Cancelar ticket</button>
+      </div>
+      <div class="drawer-footer-actions">
+        <button type="button" class="btn btn-primary" id="btnOpenFinalizeBlock">FINALIZAR TICKET</button>
+      </div>
+    `;
+
+    document.getElementById('btnOpenCancelBlock').addEventListener('click', () => {
+      drawerState.activeInlinePanel = 'cancel';
+      drawerState.blockError = '';
+      renderDrawerContent();
+      document.getElementById('inlineCancelBox')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      document.getElementById('cancelReasonInput')?.focus();
+    });
+
+    document.getElementById('btnOpenFinalizeBlock').addEventListener('click', () => {
+      drawerState.activeInlinePanel = 'finalize';
+      drawerState.blockError = '';
+      renderDrawerContent();
+      document.getElementById('inlineFinalizeBox')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      document.getElementById('finalizeResultInput')?.focus();
+    });
   }
 
-  function billingLabel(mode) {
-    return {
-      bolsa: 'Bolsa mensual',
-      presupuesto_aparte: 'Presupuesto aparte',
-      sin_cargo_uca: 'Sin cargo UCA'
-    }[mode] || 'Bolsa mensual';
-  }
-
-  function copyActiveTicketSummary() {
-    const ticket = TicketStore.getTickets().find(t => t.id === activeTicketId);
-    if (!ticket) return;
+  function renderKarinClosedDrawer(ticket, st, prio, container, footer) {
     const cat = getCategoryMeta(ticket.category);
-    const prio = getPriorityMeta(ticket.priority);
-    const lines = [
-      `TICKET #${ticket.id}: ${ticket.title}`,
-      `- Área de atención: ${cat.fullName}`,
-      `- Estado: ${ticket.status}`,
-      `- Prioridad: ${prio.label} (${prio.sla})`,
-      `- Solicitado por: ${ticket.requesterName}`,
-      `- Responsable: ${ticket.assignee || 'Sin asignar'}`,
-      `- Horas utilizadas: ${formatHours(totalHours(ticket))}`
-    ];
-    if (canManage() && ticket.technicalNotes) {
-      lines.push(`- Notas internas: ${ticket.technicalNotes}`);
+    const totalMins = ticket.totalMinutes || 0;
+    const isDerived = st === 'Derivada para presupuesto';
+    const isCancelledUnassigned = st === 'Cancelado' && !prio && !(ticket.responsibles || []).length;
+
+    let priorityDisplay = 'Pendiente';
+    if (isDerived || isCancelledUnassigned) priorityDisplay = 'No aplica';
+    else if (prio) priorityDisplay = `${prio.label} · ${prio.sla}`;
+
+    let respLabel = isDerived ? 'Derivado a' : 'Responsables';
+    let respDisplay = isDerived
+      ? ((ticket.derivationAreas || []).length ? formatAreaList(ticket.derivationAreas) : 'No aplica')
+      : isCancelledUnassigned
+        ? 'No aplica'
+        : formatAreaList(ticket.responsibles || []);
+
+    const hoursDisplay = isDerived && totalMins === 0 ? 'No aplica' : formatHoursFromMinutes(totalMins);
+    const timelineItems = ticket.timeline || [];
+
+    let closureBox = '';
+    if (isDerived) {
+      closureBox = `
+        <section class="drawer-section closure-summary-box">
+          <div class="drawer-section-title"><span>DERIVACIÓN PARA PRESUPUESTO</span></div>
+          <p><strong>Derivado a:</strong> ${escapeHtml(formatAreaList(ticket.derivationAreas || []))}</p>
+          <p style="margin-top: 0.4rem;"><strong>Motivo de la derivación:</strong> ${escapeHtml(ticket.derivationReason || '')}</p>
+          <p class="drawer-subtle-note" style="margin-top: 0.45rem;">Cerrado por ${escapeHtml(ticket.closedBy || 'Karín')} · ${escapeHtml(formatDateTime(ticket.closedAt))}. No descuenta horas de la bolsa mensual.</p>
+        </section>
+      `;
+    } else if (st === 'Cancelado') {
+      closureBox = `
+        <section class="drawer-section closure-summary-box danger">
+          <div class="drawer-section-title"><span>TICKET CANCELADO</span></div>
+          <p><strong>Motivo de cancelación:</strong> ${escapeHtml(ticket.cancellationReason || '')}</p>
+          <p class="drawer-subtle-note" style="margin-top: 0.45rem;">Cancelado por ${escapeHtml(ticket.closedBy || 'Karín')} · ${escapeHtml(formatDateTime(ticket.closedAt))}</p>
+        </section>
+      `;
+    } else if (st === 'Finalizado') {
+      closureBox = `
+        <section class="drawer-section closure-summary-box success">
+          <div class="drawer-section-title"><span>RESULTADO DEL TRABAJO</span></div>
+          <p>${escapeHtml(ticket.closureResult || '')}</p>
+          <p class="drawer-subtle-note" style="margin-top: 0.45rem;">Finalizado por ${escapeHtml(ticket.closedBy || 'Karín')} · ${escapeHtml(formatDateTime(ticket.closedAt))}</p>
+        </section>
+      `;
     }
 
-    navigator.clipboard?.writeText(lines.join('\n'))
-      .then(() => showToast('Resumen copiado al portapapeles.'))
-      .catch(() => showToast('No se pudo copiar automáticamente.'));
+    container.innerHTML = `
+      <div class="drawer-view-heading">CONSULTA DE TICKET CERRADO</div>
+
+      ${renderOriginalRequestBlock(ticket, true)}
+
+      <section class="drawer-section">
+        <div class="detail-grid-3">
+          <div class="detail-item"><span class="detail-label">Estado</span><span class="detail-value ${escapeHtml(statusTextClass(st))}" style="font-weight:700;">${escapeHtml(st)}</span></div>
+          <div class="detail-item"><span class="detail-label">Prioridad</span><span class="detail-value">${escapeHtml(priorityDisplay)}</span></div>
+          <div class="detail-item"><span class="detail-label">Área de atención</span><span class="detail-value">${escapeHtml(cat.fullName)}</span></div>
+          <div class="detail-item"><span class="detail-label">${escapeHtml(respLabel)}</span><span class="detail-value">${escapeHtml(respDisplay)}</span></div>
+          <div class="detail-item"><span class="detail-label">Primera respuesta</span><span class="detail-value">${escapeHtml(ticket.firstResponseAt ? formatDateTime(ticket.firstResponseAt) : 'Pendiente')}</span></div>
+          <div class="detail-item"><span class="detail-label">Horas utilizadas</span><span class="detail-value"><strong>${escapeHtml(hoursDisplay)}</strong><small class="detail-sub-hint">Tiempo registrado para este ticket</small></span></div>
+        </div>
+      </section>
+
+      ${closureBox}
+
+      <section class="drawer-section">
+        <div class="drawer-section-title"><span>HISTORIAL</span></div>
+        ${timelineItems.length > 0
+          ? `<ul class="timeline-list">${timelineItems.map(e => renderTimelineEntryHtml(e, ticket, !isDerived)).join('')}</ul>`
+          : '<p class="drawer-subtle-note">Sin registros.</p>'}
+      </section>
+    `;
+
+    bindAttachmentViewButtons(container);
+    bindTimelineCorrectionButtons(container, ticket);
+
+    footer.innerHTML = `
+      <div></div>
+      <div class="drawer-footer-actions">
+        <button type="button" class="btn btn-secondary" id="btnCloseDrawerFooter">Cerrar</button>
+      </div>
+    `;
+    document.getElementById('btnCloseDrawerFooter').addEventListener('click', requestCloseDrawer);
+  }
+
+  function renderInlineCancelBlock(ticket) {
+    const totalMins = ticket.totalMinutes || 0;
+    const isPending = normalizeTicketStatus(ticket.status) === 'Pendiente de revisión';
+    const hoursMsg = isPending
+      ? 'El ticket se cerrará sin prioridad, responsables ni horas registradas.'
+      : `Las ${formatHoursFromMinutes(totalMins)} ya registradas se conservan y no se reintegran automáticamente a la bolsa mensual.`;
+
+    return `
+      <section class="drawer-section inline-cancel-box" id="inlineCancelBox">
+        <div class="drawer-section-title danger-title"><span>CANCELAR TICKET</span></div>
+        <p class="drawer-subtle-note">Indicá por qué se cancela. El motivo quedará en el historial y será visible para la UCA.</p>
+        <div class="form-group" style="margin-top: 0.75rem;">
+          <label for="cancelReasonInput">MOTIVO DE LA CANCELACIÓN <span class="req">*</span></label>
+          <textarea id="cancelReasonInput" maxlength="4000" placeholder="Explicá el motivo de la cancelación." ${drawerState.isBusy ? 'disabled' : ''}>${escapeHtml(drawerState.cancelReason)}</textarea>
+        </div>
+        <p class="drawer-subtle-note" style="margin-top: 0.55rem;">${escapeHtml(hoursMsg)}</p>
+        <p class="drawer-subtle-note">El estado cambiará a <strong>Cancelado</strong> al confirmar.</p>
+        ${drawerState.blockError && drawerState.blockErrorTarget === 'cancel' ? `<div class="inline-alert-banner danger" style="margin-top:0.75rem;">${escapeHtml(drawerState.blockError)}</div>` : ''}
+      </section>
+    `;
+  }
+
+  function bindInlineCancelEvents(ticket, footer) {
+    document.getElementById('cancelReasonInput')?.addEventListener('input', (e) => {
+      drawerState.cancelReason = e.target.value;
+      if (drawerState.blockErrorTarget === 'cancel') drawerState.blockError = '';
+    });
+
+    footer.innerHTML = `
+      <div class="drawer-footer-left">
+        <button type="button" class="btn btn-secondary" id="btnCancelBack">Volver sin cancelar</button>
+      </div>
+      <div class="drawer-footer-actions">
+        <button type="button" class="btn btn-danger-fill" id="btnConfirmCancel" ${drawerState.isBusy ? 'disabled' : ''}>Confirmar cancelación</button>
+      </div>
+    `;
+
+    document.getElementById('btnCancelBack').addEventListener('click', () => {
+      if (hasInlinePanelDirty(ticket)) {
+        showUnsavedBanner({ kind: 'leaveInlinePanel' });
+        return;
+      }
+      drawerState.activeInlinePanel = null;
+      drawerState.blockError = '';
+      renderDrawerContent();
+    });
+
+    document.getElementById('btnConfirmCancel').addEventListener('click', () => submitCancelTicket(ticket));
+  }
+
+  function renderInlineFinalizeBlock(ticket) {
+    const totalMins = ticket.totalMinutes || 0;
+    const att = drawerState.finalizeAttachment;
+
+    return `
+      <section class="drawer-section inline-finalize-box" id="inlineFinalizeBox">
+        <div class="drawer-section-title"><span>FINALIZAR TICKET</span></div>
+        <p class="drawer-subtle-note">Registrá el resultado. Este cierre será visible para la UCA.</p>
+        <div class="form-group" style="margin-top: 0.75rem;">
+          <label for="finalizeResultInput">RESULTADO DEL TRABAJO <span class="req">*</span></label>
+          <textarea id="finalizeResultInput" maxlength="8000" placeholder="Describí la solución aplicada o el resultado obtenido." ${drawerState.isBusy ? 'disabled' : ''}>${escapeHtml(drawerState.finalizeResult)}</textarea>
+        </div>
+
+        <div class="form-group" style="margin-top: 0.7rem;">
+          <input type="file" id="finalizeFileInput" class="visually-hidden" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf">
+          <button type="button" class="btn-inline-attach" id="btnFinalizeAttach" ${drawerState.isBusy ? 'disabled' : ''}>+ Adjuntar comprobante</button>
+          ${att ? `
+            <div class="staged-files-list">
+              <div class="staged-file-chip ${att.status === 'error' ? 'is-error' : att.status === 'uploaded' ? 'is-ok' : ''}">
+                <span>${escapeHtml(att.name)} (${escapeHtml(formatBytes(att.size))})${att.status === 'error' ? ` — Error: ${escapeHtml(att.errorMsg)}` : ''}</span>
+                ${att.status !== 'uploaded' ? `<button type="button" class="btn-chip-remove" id="btnRemoveFinalizeAtt" aria-label="Quitar comprobante">×</button>` : ''}
+              </div>
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="finalize-total-strip">
+          <strong>Total registrado: ${escapeHtml(formatHoursFromMinutes(totalMins))}</strong>
+        </div>
+        <p class="drawer-subtle-note" style="margin-top: 0.45rem;">Si faltan horas por cargar, volvé a la gestión y registralas antes de finalizar.</p>
+        <p class="drawer-subtle-note">El estado cambiará a <strong>Finalizado</strong> al confirmar.</p>
+        ${drawerState.blockError && drawerState.blockErrorTarget === 'finalize' ? `<div class="inline-alert-banner danger" style="margin-top:0.75rem;">${escapeHtml(drawerState.blockError)}</div>` : ''}
+      </section>
+    `;
+  }
+
+  function bindInlineFinalizeEvents(ticket, footer) {
+    document.getElementById('finalizeResultInput')?.addEventListener('input', (e) => {
+      drawerState.finalizeResult = e.target.value;
+      if (drawerState.blockErrorTarget === 'finalize') drawerState.blockError = '';
+    });
+
+    const finFileInput = document.getElementById('finalizeFileInput');
+    document.getElementById('btnFinalizeAttach')?.addEventListener('click', () => finFileInput?.click());
+    finFileInput?.addEventListener('change', () => {
+      const f = finFileInput.files?.[0];
+      if (!f) return;
+      if (!CONFIG.attachments.allowedUpdateMimes.includes(f.type)) {
+        showToast('Formato no permitido (usá PNG, JPG, WebP, GIF o PDF).');
+        finFileInput.value = '';
+        return;
+      }
+      if (f.size <= 0 || f.size > CONFIG.attachments.maxBytesPerFile) {
+        showToast('El archivo supera el límite de 5 MB.');
+        finFileInput.value = '';
+        return;
+      }
+      if (drawerState.finalizeAttachment?.previewUrl) URL.revokeObjectURL(drawerState.finalizeAttachment.previewUrl);
+      drawerState.finalizeAttachment = {
+        localId: 'fin-att',
+        file: f,
+        name: f.name || 'comprobante',
+        mime: f.type,
+        size: f.size,
+        previewUrl: URL.createObjectURL(f),
+        status: 'pending',
+        errorMsg: '',
+        stagedId: null
+      };
+      finFileInput.value = '';
+      renderDrawerContent();
+    });
+
+    document.getElementById('btnRemoveFinalizeAtt')?.addEventListener('click', () => {
+      if (drawerState.finalizeAttachment?.previewUrl) URL.revokeObjectURL(drawerState.finalizeAttachment.previewUrl);
+      drawerState.finalizeAttachment = null;
+      renderDrawerContent();
+    });
+
+    footer.innerHTML = `
+      <div class="drawer-footer-left">
+        <button type="button" class="btn btn-secondary" id="btnFinalizeBack">Volver a la gestión</button>
+      </div>
+      <div class="drawer-footer-actions">
+        <button type="button" class="btn btn-primary" id="btnConfirmFinalize" ${drawerState.isBusy ? 'disabled' : ''}>Confirmar finalización</button>
+      </div>
+    `;
+
+    document.getElementById('btnFinalizeBack').addEventListener('click', () => {
+      if (hasInlinePanelDirty(ticket)) {
+        showUnsavedBanner({ kind: 'leaveInlinePanel' });
+        return;
+      }
+      drawerState.activeInlinePanel = null;
+      drawerState.blockError = '';
+      renderDrawerContent();
+    });
+
+    document.getElementById('btnConfirmFinalize').addEventListener('click', () => submitFinalizeTicket(ticket));
+  }
+
+  function bindTimelineCorrectionButtons(container, ticket) {
+    container.querySelectorAll('[data-correct-entry]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const entryId = btn.dataset.correctEntry;
+        const entry = (ticket.timeline || []).find(e => String(e.id) === String(entryId));
+        if (!entry) return;
+        const mins = Number(entry.durationMinutes) || 0;
+        drawerState.activeInlinePanel = { type: 'correct', entryId };
+        drawerState.correctDate = entry.workDate || argentinaNow().slice(0, 10);
+        drawerState.correctHours = String(Math.floor(mins / 60));
+        drawerState.correctMinutes = String(mins % 60);
+        drawerState.correctReason = '';
+        drawerState.blockError = '';
+        renderDrawerContent();
+        document.getElementById('inlineCorrectionBox')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        document.getElementById('corrReasonInput')?.focus();
+      });
+    });
+
+    if (drawerState.activeInlinePanel?.type === 'correct') {
+      document.getElementById('corrDateInput')?.addEventListener('change', (e) => { drawerState.correctDate = e.target.value; });
+      document.getElementById('corrHoursInput')?.addEventListener('input', (e) => { drawerState.correctHours = e.target.value; });
+      document.getElementById('corrMinutesInput')?.addEventListener('input', (e) => { drawerState.correctMinutes = e.target.value; });
+      document.getElementById('corrReasonInput')?.addEventListener('input', (e) => { drawerState.correctReason = e.target.value; });
+
+      document.getElementById('btnCancelCorrection')?.addEventListener('click', () => {
+        if (hasInlinePanelDirty(ticket)) {
+          showUnsavedBanner({ kind: 'leaveInlinePanel' });
+          return;
+        }
+        drawerState.activeInlinePanel = null;
+        drawerState.blockError = '';
+        renderDrawerContent();
+      });
+
+      document.getElementById('btnSaveCorrection')?.addEventListener('click', () => submitTimeCorrection(ticket));
+    }
   }
 
   /* ========================================================================
-   * ELIMINACIÓN CON <dialog> NATIVO (SOLO ADMINISTRACIÓN KARÍN)
+   * ACCIONES DE GUARDADO ATÓMICAS POR BLOQUE (KARÍN)
    * ======================================================================== */
-  function requestDeleteTicket(ticketId) {
-    if (!canManage()) return;
-    pendingDeleteTicketId = ticketId;
-    document.getElementById('confirmDeleteText').textContent =
-      `¿Confirmás la eliminación permanente del ticket #${ticketId}? Esta acción actualizará el saldo de horas del período y no se puede deshacer.`;
-    document.getElementById('confirmDeleteDialog').showModal();
-  }
-
-  async function executeDeleteTicket(ticketId) {
-    if (!canManage()) return;
-    const ticket = TicketStore.getTickets().find(t => t.id === ticketId);
-    if (!ticket) return;
-    try {
-      await TicketStore.remove(activeTicketId === ticketId && online ? { ...ticket, version: editingVersion } : ticket);
-    } catch (error) {
-      showToast(error.message);
-      return;
-    }
-
-    if (activeTicketId === ticketId) {
-      activeTicketId = null;
-      const detailDlg = document.getElementById('detailDialog');
-      if (detailDlg.open) detailDlg.close('');
-    }
-
+  function refreshAfterMutation(updatedTicket) {
+    const savedScroll = document.getElementById('drawerBody')?.scrollTop || 0;
+    const rawCurrent = online ? updatedTicket : (TicketStore.getRawTickets().find(t => t.id === updatedTicket.id) || updatedTicket);
+    drawerState.version = online ? updatedTicket.version : JSON.stringify(rawCurrent);
+    drawerState.conflictDetected = false;
+    drawerState.blockError = '';
+    drawerState.blockErrorTarget = '';
     updateNavCounter();
     renderDashboard();
     if (isReportAllowed()) renderReport();
-    showToast(`Ticket #${ticketId} eliminado.`);
+    renderDrawerContent();
+    const body = document.getElementById('drawerBody');
+    if (body) body.scrollTop = savedScroll;
+  }
+
+  function handleMutationError(error, targetBlock) {
+    if (error.status === 409) {
+      drawerState.conflictDetected = true;
+    }
+    drawerState.blockError = error.message;
+    drawerState.blockErrorTarget = targetBlock;
+    renderDrawerContent();
+    showToast(error.message);
+  }
+
+  async function submitStartMaintenance(ticket) {
+    if (drawerState.isBusy) return;
+    if (!drawerState.reviewMaintPriority) {
+      drawerState.blockError = 'Seleccioná una prioridad para iniciar la solicitud.';
+      drawerState.blockErrorTarget = 'review';
+      renderDrawerContent();
+      return;
+    }
+    if (drawerState.reviewMaintResponsibles.length === 0) {
+      drawerState.blockError = 'Seleccioná al menos un área responsable.';
+      drawerState.blockErrorTarget = 'review';
+      renderDrawerContent();
+      return;
+    }
+
+    drawerState.isBusy = true;
+    renderDrawerContent();
+    try {
+      const res = await TicketStore.mutateTicket(ticket.id, 'start_maintenance', {
+        version: drawerState.version,
+        priority: drawerState.reviewMaintPriority,
+        responsibles: drawerState.reviewMaintResponsibles
+      });
+      syncDrawerStateWithTicket(res.ticket);
+      refreshAfterMutation(res.ticket);
+      showToast(`Ticket #${ticket.id} iniciado en ejecución.`);
+    } catch (error) {
+      handleMutationError(error, 'review');
+    } finally {
+      drawerState.isBusy = false;
+      renderDrawerContent();
+    }
+  }
+
+  async function submitDeriveBudget(ticket) {
+    if (drawerState.isBusy) return;
+    if (drawerState.reviewDerivAreas.length === 0) {
+      drawerState.blockError = 'Seleccioná al menos un área de derivación.';
+      drawerState.blockErrorTarget = 'review';
+      renderDrawerContent();
+      return;
+    }
+    if (!drawerState.reviewDerivReason.trim()) {
+      drawerState.blockError = 'Indicá el motivo de la derivación (será visible para la UCA).';
+      drawerState.blockErrorTarget = 'review';
+      renderDrawerContent();
+      return;
+    }
+
+    drawerState.isBusy = true;
+    renderDrawerContent();
+    try {
+      const res = await TicketStore.mutateTicket(ticket.id, 'derive_budget', {
+        version: drawerState.version,
+        derivationAreas: drawerState.reviewDerivAreas,
+        derivationReason: drawerState.reviewDerivReason.trim()
+      });
+      syncDrawerStateWithTicket(res.ticket);
+      refreshAfterMutation(res.ticket);
+      showToast(`Ticket #${ticket.id} derivado para presupuesto.`);
+    } catch (error) {
+      handleMutationError(error, 'review');
+    } finally {
+      drawerState.isBusy = false;
+      renderDrawerContent();
+    }
+  }
+
+  async function submitManagementUpdate(ticket) {
+    if (drawerState.isBusy) return;
+    if (!drawerState.mgmtPriority) {
+      drawerState.blockError = 'Seleccioná una prioridad.';
+      drawerState.blockErrorTarget = 'mgmt';
+      renderDrawerContent();
+      return;
+    }
+    if (drawerState.mgmtResponsibles.length === 0) {
+      drawerState.blockError = 'Seleccioná al menos un área responsable.';
+      drawerState.blockErrorTarget = 'mgmt';
+      renderDrawerContent();
+      return;
+    }
+    if (drawerState.mgmtStatus === 'En espera' && !drawerState.mgmtWaitReason.trim()) {
+      drawerState.blockError = 'Indicá el motivo de la espera (será visible para la UCA).';
+      drawerState.blockErrorTarget = 'mgmt';
+      renderDrawerContent();
+      return;
+    }
+
+    drawerState.isBusy = true;
+    renderDrawerContent();
+    try {
+      const res = await TicketStore.mutateTicket(ticket.id, 'update_management', {
+        version: drawerState.version,
+        status: drawerState.mgmtStatus,
+        priority: drawerState.mgmtPriority,
+        category: drawerState.mgmtCategory,
+        responsibles: drawerState.mgmtResponsibles,
+        waitingReason: drawerState.mgmtStatus === 'En espera' ? drawerState.mgmtWaitReason.trim() : ''
+      });
+      // Preservar los borradores pendientes de "Registrar actualización"
+      const updated = res.ticket;
+      drawerState.mgmtStatus = normalizeTicketStatus(updated.status) === 'En espera' ? 'En espera' : 'En ejecución';
+      drawerState.mgmtPriority = updated.priority || 'normal';
+      drawerState.mgmtCategory = resolveCategoryId(updated.category);
+      drawerState.mgmtResponsibles = [...(updated.responsibles || [])];
+      drawerState.mgmtWaitReason = updated.waitingReason || '';
+      refreshAfterMutation(updated);
+      showToast(res.noChanges ? 'No hubo cambios nuevos en la gestión.' : `Gestión guardada en #${ticket.id}.`);
+    } catch (error) {
+      handleMutationError(error, 'mgmt');
+    } finally {
+      drawerState.isBusy = false;
+      renderDrawerContent();
+    }
+  }
+
+  async function submitAddUpdate(ticket) {
+    if (drawerState.isBusy) return;
+    const text = drawerState.updText.trim();
+    if (!text) {
+      drawerState.blockError = 'Escribí el detalle de la actualización antes de guardar.';
+      drawerState.blockErrorTarget = 'update';
+      renderDrawerContent();
+      return;
+    }
+
+    const hrsStr = String(drawerState.updHours ?? '0').trim();
+    const minsStr = String(drawerState.updMinutes ?? '0').trim();
+    const hrs = Number(hrsStr);
+    const mins = Number(minsStr);
+    if (!Number.isInteger(hrs) || hrs < 0 || !Number.isInteger(mins) || mins < 0 || mins > 59) {
+      drawerState.blockError = 'Ingresá horas enteras no negativas y minutos de 0 a 59.';
+      drawerState.blockErrorTarget = 'update';
+      renderDrawerContent();
+      return;
+    }
+
+    const totalMins = hrs * 60 + mins;
+    const today = argentinaNow().slice(0, 10);
+    if (totalMins > 0) {
+      if (!drawerState.updWorkDate || drawerState.updWorkDate > today) {
+        drawerState.blockError = 'Indicá una fecha del trabajo válida y no futura.';
+        drawerState.blockErrorTarget = 'update';
+        renderDrawerContent();
+        return;
+      }
+      if (!inTerm(drawerState.updWorkDate.slice(0, 7), TicketStore.openingMonth())) {
+        drawerState.blockError = 'La fecha del trabajo debe estar dentro de la vigencia acordada.';
+        drawerState.blockErrorTarget = 'update';
+        renderDrawerContent();
+        return;
+      }
+    }
+
+    if (!drawerState.updOperationKey) drawerState.updOperationKey = crypto.randomUUID();
+    drawerState.isBusy = true;
+    drawerState.blockError = '';
+    renderDrawerContent();
+
+    try {
+      const stagedIds = [];
+      const localAttachments = [];
+      let anyFailed = false;
+
+      for (const item of drawerState.updAttachments) {
+        if (item.status === 'uploaded') {
+          if (item.stagedId) stagedIds.push(item.stagedId);
+          if (item.serverAttachment) localAttachments.push(item.serverAttachment);
+          continue;
+        }
+        try {
+          if (online) {
+            const uploaded = await uploadSingleAttachmentOnline(ticket.id, item, {
+              mode: 'staged',
+              operationKey: drawerState.updOperationKey,
+              visibility: drawerState.updVisibility
+            });
+            item.status = 'uploaded';
+            item.errorMsg = '';
+            item.stagedId = uploaded.id;
+            stagedIds.push(uploaded.id);
+          } else {
+            const dataUrl = await readFileAsDataUrl(item.file);
+            item.status = 'uploaded';
+            item.errorMsg = '';
+            item.serverAttachment = {
+              id: item.localId,
+              name: item.name,
+              mime: item.mime,
+              size: item.size,
+              visibility: drawerState.updVisibility,
+              url: dataUrl
+            };
+            localAttachments.push(item.serverAttachment);
+          }
+        } catch (attErr) {
+          item.status = 'error';
+          item.errorMsg = attErr.message || 'Falló la carga del archivo.';
+          anyFailed = true;
+        }
+      }
+
+      if (anyFailed) {
+        drawerState.blockError = 'Falló la carga de uno o más adjuntos. No se publicó el avance ni se descontaron horas; reintentá para completar la misma operación.';
+        drawerState.blockErrorTarget = 'update';
+        return;
+      }
+
+      const res = await TicketStore.mutateTicket(ticket.id, 'add_update', {
+        version: drawerState.version,
+        operationKey: drawerState.updOperationKey,
+        text,
+        visibility: drawerState.updVisibility,
+        workDate: totalMins > 0 ? drawerState.updWorkDate : null,
+        hours: hrs,
+        minutes: mins,
+        stagedAttachmentIds: stagedIds,
+        localAttachments
+      });
+
+      // Limpiar ÚNICAMENTE el formulario de actualización, dejando intactos borradores de Gestión
+      drawerState.updAttachments.forEach(a => a.previewUrl && URL.revokeObjectURL(a.previewUrl));
+      drawerState.updVisibility = 'internal';
+      drawerState.updText = '';
+      drawerState.updWorkDate = argentinaNow().slice(0, 10);
+      drawerState.updHours = '0';
+      drawerState.updMinutes = '0';
+      drawerState.updAttachments = [];
+      drawerState.updOperationKey = null;
+
+      refreshAfterMutation(res.ticket);
+      showToast(`Actualización registrada en #${ticket.id}.`);
+    } catch (error) {
+      handleMutationError(error, 'update');
+    } finally {
+      drawerState.isBusy = false;
+      renderDrawerContent();
+    }
+  }
+
+  async function submitCancelTicket(ticket) {
+    if (drawerState.isBusy) return;
+    if (!drawerState.cancelReason.trim()) {
+      drawerState.blockError = 'Indicá el motivo de la cancelación (será visible para la UCA).';
+      drawerState.blockErrorTarget = 'cancel';
+      renderDrawerContent();
+      return;
+    }
+
+    drawerState.isBusy = true;
+    renderDrawerContent();
+    try {
+      const res = await TicketStore.mutateTicket(ticket.id, 'cancel_ticket', {
+        version: drawerState.version,
+        reason: drawerState.cancelReason.trim()
+      });
+      syncDrawerStateWithTicket(res.ticket);
+      refreshAfterMutation(res.ticket);
+      showToast(`Ticket #${ticket.id} cancelado.`);
+    } catch (error) {
+      handleMutationError(error, 'cancel');
+    } finally {
+      drawerState.isBusy = false;
+      renderDrawerContent();
+    }
+  }
+
+  async function submitFinalizeTicket(ticket) {
+    if (drawerState.isBusy) return;
+    const resultText = drawerState.finalizeResult.trim();
+    if (!resultText) {
+      drawerState.blockError = 'Indicá el resultado del trabajo para finalizar el ticket.';
+      drawerState.blockErrorTarget = 'finalize';
+      renderDrawerContent();
+      return;
+    }
+
+    if (!drawerState.finalizeOperationKey) drawerState.finalizeOperationKey = crypto.randomUUID();
+    drawerState.isBusy = true;
+    drawerState.blockError = '';
+    renderDrawerContent();
+
+    try {
+      const stagedIds = [];
+      const localAttachments = [];
+      const att = drawerState.finalizeAttachment;
+
+      if (att) {
+        if (att.status === 'uploaded') {
+          if (att.stagedId) stagedIds.push(att.stagedId);
+          if (att.serverAttachment) localAttachments.push(att.serverAttachment);
+        } else {
+          try {
+            if (online) {
+              const uploaded = await uploadSingleAttachmentOnline(ticket.id, att, {
+                mode: 'staged',
+                operationKey: drawerState.finalizeOperationKey,
+                visibility: 'public'
+              });
+              att.status = 'uploaded';
+              att.errorMsg = '';
+              att.stagedId = uploaded.id;
+              stagedIds.push(uploaded.id);
+            } else {
+              const dataUrl = await readFileAsDataUrl(att.file);
+              att.status = 'uploaded';
+              att.errorMsg = '';
+              att.serverAttachment = {
+                id: att.localId,
+                name: att.name,
+                mime: att.mime,
+                size: att.size,
+                visibility: 'public',
+                url: dataUrl
+              };
+              localAttachments.push(att.serverAttachment);
+            }
+          } catch (attErr) {
+            att.status = 'error';
+            att.errorMsg = attErr.message || 'Falló la carga del comprobante.';
+            drawerState.blockError = `No se pudo subir "${att.name}". El cierre no se confirmó; reintentá o quitalo.`;
+            drawerState.blockErrorTarget = 'finalize';
+            return;
+          }
+        }
+      }
+
+      const res = await TicketStore.mutateTicket(ticket.id, 'finalize_ticket', {
+        version: drawerState.version,
+        operationKey: drawerState.finalizeOperationKey,
+        result: resultText,
+        stagedAttachmentIds: stagedIds,
+        localAttachments
+      });
+      syncDrawerStateWithTicket(res.ticket);
+      refreshAfterMutation(res.ticket);
+      showToast(`Ticket #${ticket.id} finalizado.`);
+    } catch (error) {
+      handleMutationError(error, 'finalize');
+    } finally {
+      drawerState.isBusy = false;
+      renderDrawerContent();
+    }
+  }
+
+  async function submitTimeCorrection(ticket) {
+    if (drawerState.isBusy) return;
+    const entryId = drawerState.activeInlinePanel?.entryId;
+    if (!entryId) return;
+
+    const hrs = Number(String(drawerState.correctHours ?? '0').trim());
+    const mins = Number(String(drawerState.correctMinutes ?? '0').trim());
+    const today = argentinaNow().slice(0, 10);
+
+    if (!drawerState.correctDate || drawerState.correctDate > today) {
+      drawerState.blockError = 'Indicá una fecha válida y no futura.';
+      renderDrawerContent();
+      return;
+    }
+    if (!Number.isInteger(hrs) || hrs < 0 || !Number.isInteger(mins) || mins < 0 || mins > 59) {
+      drawerState.blockError = 'Ingresá horas enteras no negativas y minutos de 0 a 59.';
+      renderDrawerContent();
+      return;
+    }
+    if (!drawerState.correctReason.trim()) {
+      drawerState.blockError = 'Indicá el motivo obligatorio de la corrección.';
+      renderDrawerContent();
+      return;
+    }
+
+    drawerState.isBusy = true;
+    drawerState.blockError = '';
+    renderDrawerContent();
+
+    try {
+      const res = await TicketStore.mutateTicket(ticket.id, 'correct_time', {
+        version: drawerState.version,
+        entryId,
+        newDate: drawerState.correctDate,
+        newHours: hrs,
+        newMinutes: mins,
+        reason: drawerState.correctReason.trim()
+      });
+      drawerState.activeInlinePanel = null;
+      drawerState.correctReason = '';
+      refreshAfterMutation(res.ticket);
+      showToast('Corrección de horas registrada y saldos recalculados.');
+    } catch (error) {
+      handleMutationError(error, 'correction');
+    } finally {
+      drawerState.isBusy = false;
+      renderDrawerContent();
+    }
   }
 
   /* ========================================================================
@@ -1970,9 +3978,9 @@
       li.className = 'balance-history-item';
       const prevText = entry.prevHours === null || entry.prevHours === undefined
         ? 'Sin registro previo'
-        : formatHours(entry.prevHours);
+        : formatHoursFromMinutes(Math.round(Number(entry.prevHours) * 60));
       li.innerHTML = `
-        <strong>${escapeHtml(formatMonthLabel(entry.period))} · ${escapeHtml(prevText)} → ${escapeHtml(formatHours(entry.newHours))}</strong>
+        <strong>${escapeHtml(formatMonthLabel(entry.period))} · ${escapeHtml(prevText)} → ${escapeHtml(formatHoursFromMinutes(Math.round(Number(entry.newHours) * 60)))}</strong>
         <span>${escapeHtml(entry.reason)}</span>
         <small style="color: var(--text-dim);">${escapeHtml(entry.actor)} · ${escapeHtml(formatDateTime(entry.createdAt))}</small>
       `;
@@ -1983,7 +3991,7 @@
   function openBalanceAdjustDialog() {
     if (!canManage()) return;
     document.getElementById('adjustPeriod').value = activeMonth;
-    document.getElementById('adjustHours').value = TicketStore.getCarryoverForMonth(activeMonth);
+    document.getElementById('adjustHours').value = roundHours(TicketStore.getCarryoverMinutesForMonth(activeMonth) / 60);
     document.getElementById('adjustReason').value = '';
     renderBalanceAdjustHistory();
     document.getElementById('balanceAdjustDialog').showModal();
@@ -2025,7 +4033,7 @@
       renderDashboard();
       if (isReportAllowed()) renderReport();
       document.getElementById('balanceAdjustDialog').close('');
-      showToast(`Ajuste registrado para ${formatMonthLabel(period)}: ${formatHours(hoursVal)}.`);
+      showToast(`Ajuste registrado para ${formatMonthLabel(period)}: ${formatHoursFromMinutes(Math.round(hoursVal * 60))}.`);
     } catch (error) {
       showToast(error.message);
     } finally {
@@ -2055,64 +4063,63 @@
 
     document.getElementById('reportSummaryGrid').innerHTML = `
       <div class="report-kpi">
-        <div class="report-kpi-val">${formatHours(ledger.carryoverAvailable)}</div>
+        <div class="report-kpi-val">${escapeHtml(formatHoursFromMinutes(ledger.carryoverMinutes))}</div>
         <div class="report-kpi-label">Trasladadas del mes anterior</div>
       </div>
       <div class="report-kpi">
-        <div class="report-kpi-val">${formatHours(ledger.monthlyQuota)}</div>
+        <div class="report-kpi-val">${escapeHtml(formatHoursFromMinutes(ledger.monthlyQuotaMinutes))}</div>
         <div class="report-kpi-label">Bolsa mensual incluida</div>
       </div>
       <div class="report-kpi">
-        <div class="report-kpi-val">${formatHours(ledger.totalPoolConsumed)}</div>
+        <div class="report-kpi-val">${escapeHtml(formatHoursFromMinutes(ledger.totalPoolConsumedMinutes))}</div>
         <div class="report-kpi-label">Horas utilizadas de la bolsa</div>
       </div>
       <div class="report-kpi">
-        <div class="report-kpi-val accent">${formatHours(ledger.totalRemaining)}</div>
+        <div class="report-kpi-val accent">${escapeHtml(formatHoursFromMinutes(ledger.totalRemainingMinutes))}</div>
         <div class="report-kpi-label">Saldo disponible</div>
       </div>
       <div class="report-kpi">
-        <div class="report-kpi-val">${formatHours(ledger.nextMonthCarryover)}</div>
+        <div class="report-kpi-val">${escapeHtml(formatHoursFromMinutes(ledger.nextMonthCarryoverMinutes))}</div>
         <div class="report-kpi-label">Traslado estimado al próximo mes</div>
       </div>
       <div class="report-kpi">
-        <div class="report-kpi-val">${formatHours(ledger.totalMajorHours)}</div>
+        <div class="report-kpi-val">${escapeHtml(formatHoursFromMinutes(ledger.totalMajorMinutes))}</div>
         <div class="report-kpi-label">Desarrollos aparte</div>
       </div>
       <div class="report-kpi">
-        <div class="report-kpi-val">${formatHours(ledger.excessHours)}</div>
+        <div class="report-kpi-val">${escapeHtml(formatHoursFromMinutes(ledger.excessMinutes))}</div>
         <div class="report-kpi-label">Excedente pendiente de aprobación</div>
       </div>
     `;
 
     const tbody = document.getElementById('reportTableBody');
     if (ledger.rows.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="7" class="report-table-empty">No hay tareas registradas para el período seleccionado.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" class="report-table-empty">No hay trabajos imputados para el período seleccionado.</td></tr>';
     } else {
       tbody.innerHTML = ledger.rows.map(row => {
-        const t = row.ticket;
-        const cat = getCategoryMeta(t.category);
-        const stClass = statusTextClass(t.status);
-        const appLabel = !isInTerm && t.billingMode === 'bolsa'
+        const cat = getCategoryMeta(row.category);
+        const stClass = statusTextClass(row.currentStatus);
+        const appLabel = !isInTerm && row.billingMode === 'bolsa'
           ? 'Vigencia a confirmar'
           : row.imputationLabel;
         const balanceLabel = isInTerm
-          ? `Saldo: ${formatHours(row.runningBalance)}`
+          ? `Saldo: ${formatHoursFromMinutes(row.runningBalanceMinutes)}`
           : 'Saldo: Pendiente';
 
         return `
           <tr>
             <th scope="row">
-              <strong>#${escapeHtml(t.id)} · ${escapeHtml(t.title)}</strong><br>
-              <small style="color: var(--text-muted); font-weight: 400;">${escapeHtml(t.workTitle)}</small>
+              <strong>#${escapeHtml(row.ticketId)} · ${escapeHtml(row.ticketTitle)}</strong><br>
+              <small class="report-task-sub">${escapeHtml(row.publicTaskText)}</small>
             </th>
-            <td>${escapeHtml(formatShortDate(t.workDate))}</td>
+            <td>${escapeHtml(formatShortDate(row.workDate))}</td>
             <td>${escapeHtml(cat.fullName)}</td>
-            <td><strong>${formatHours(row.hours)}</strong></td>
-            <td>${escapeHtml(t.assignee || 'Sin asignar')}</td>
-            <td><span class="report-status-text ${escapeHtml(stClass)}">${escapeHtml(t.status)}</span></td>
+            <td><strong>${escapeHtml(formatHoursFromMinutes(row.durationMinutes))}</strong></td>
+            <td>${escapeHtml(formatAreaList(row.responsibles))}</td>
+            <td><span class="report-status-text ${escapeHtml(stClass)}">${escapeHtml(row.currentStatus)}</span></td>
             <td>
               ${escapeHtml(appLabel)}<br>
-              <small style="color: var(--text-dim);">${escapeHtml(balanceLabel)}</small>
+              <small class="report-balance-sub">${escapeHtml(balanceLabel)}</small>
             </td>
           </tr>
         `;
@@ -2137,31 +4144,25 @@
     }
 
     let carrySentence = '';
-    if (ledger.carryoverAvailable > 0 && ledger.carryExpiredAtMonthEnd > 0) {
-      carrySentence = `De las ${formatHours(ledger.carryoverAvailable)} recibidas, quedan ${formatHours(ledger.carryExpiredAtMonthEnd)} que no vuelven a trasladarse.`;
-    } else if (ledger.carryoverAvailable > 0) {
-      carrySentence = `Se utilizaron por completo las ${formatHours(ledger.carryoverAvailable)} recibidas del mes anterior.`;
+    if (ledger.carryoverMinutes > 0 && ledger.carryExpiredMinutes > 0) {
+      carrySentence = `De las ${formatHoursFromMinutes(ledger.carryoverMinutes)} recibidas, quedan ${formatHoursFromMinutes(ledger.carryExpiredMinutes)} que vencen al finalizar el mes y no vuelven a trasladarse.`;
+    } else if (ledger.carryoverMinutes > 0) {
+      carrySentence = `Se utilizaron por completo las ${formatHoursFromMinutes(ledger.carryoverMinutes)} recibidas del mes anterior.`;
     } else {
       carrySentence = 'Este período no registra horas trasladadas del mes anterior.';
     }
 
-    const excessSentence = ledger.excessHours > 0
-      ? ` Se registran ${formatHours(ledger.excessHours)} de excedente pendientes de aprobación.`
+    const excessSentence = ledger.excessMinutes > 0
+      ? ` Se registran ${formatHoursFromMinutes(ledger.excessMinutes)} de excedente pendientes de aprobación.`
       : '';
 
     footnote.textContent =
-      `Las horas trasladadas se utilizan primero y vencen al finalizar el mes. ${carrySentence} Solo las horas sin utilizar de la bolsa mensual actual pasan al mes siguiente, hasta un máximo de ${CONFIG.contract.maxCarryoverHours} h. Los desarrollos aparte no se descuentan de la bolsa.${excessSentence}`;
+      `Las horas trasladadas se utilizan primero y vencen al finalizar el mes. ${carrySentence} Solo las horas sin utilizar de la bolsa mensual actual pasan al mes siguiente, hasta un máximo de ${CONFIG.contract.maxCarryoverHours} h. Cada fila muestra el área de atención y los responsables vigentes al momento del trabajo junto con el estado actual del ticket.${excessSentence}`;
   }
 
-  function exportMonthlyCsv() {
-    if (!isReportAllowed()) return;
-    const ledger = computeMonthlyHoursLedger(activeMonth);
-    if (!ledger.rows.length) {
-      showToast('No hay tareas en este período para exportar.');
-      return;
-    }
-
-    const isInTerm = inTerm(activeMonth, TicketStore.openingMonth());
+  function buildMonthlyCsvString(monthKey) {
+    const ledger = computeMonthlyHoursLedger(monthKey);
+    const isInTerm = inTerm(monthKey, TicketStore.openingMonth());
     const headers = [
       'ID', 'Ticket', 'Tarea', 'Fecha', 'Área de atención', 'Prioridad',
       'Horas utilizadas', 'Responsable', 'Estado', 'Aplicación',
@@ -2170,22 +4171,27 @@
 
     const lines = [headers.join(';')];
     ledger.rows.forEach(row => {
-      const t = row.ticket;
-      const cat = getCategoryMeta(t.category);
-      const prio = getPriorityMeta(t.priority);
+      const cat = getCategoryMeta(row.category);
+      const prio = getPriorityMeta(row.priority);
+      const prioLabel = row.currentStatus === 'Derivada para presupuesto' ? 'No aplica' : (prio ? prio.label : 'Pendiente');
+      const hoursStr = String(roundHours(row.durationMinutes / 60)).replace('.', ',');
+      const balanceStr = isInTerm
+        ? String(roundHours(row.runningBalanceMinutes / 60)).replace('.', ',')
+        : 'Pendiente';
+
       const cols = [
-        t.id,
-        t.title,
-        t.workTitle,
-        formatShortDate(t.workDate),
+        row.ticketId,
+        row.ticketTitle,
+        row.publicTaskText,
+        formatShortDate(row.workDate),
         cat.fullName,
-        prio.label,
-        String(row.hours).replace('.', ','),
-        t.assignee || 'Sin asignar',
-        t.status,
-        !isInTerm && t.billingMode === 'bolsa' ? 'Vigencia a confirmar' : row.imputationLabel,
-        isInTerm ? String(row.runningBalance).replace('.', ',') : 'Pendiente',
-        t.separateQuoteRef || ''
+        prioLabel,
+        hoursStr,
+        formatAreaList(row.responsibles),
+        row.currentStatus,
+        !isInTerm && row.billingMode === 'bolsa' ? 'Vigencia a confirmar' : row.imputationLabel,
+        balanceStr,
+        row.quoteRef || ''
       ].map(value => {
         let text = String(value).replace(/[\r\n\t]/g, ' ');
         if (/^\s*[=+@＝＋－＠-]/u.test(text)) text = '\t' + text.trimStart();
@@ -2194,7 +4200,17 @@
       lines.push(cols.join(';'));
     });
 
-    const csv = '\uFEFF' + lines.join('\r\n');
+    return '\uFEFF' + lines.join('\r\n');
+  }
+
+  function exportMonthlyCsv() {
+    if (!isReportAllowed()) return;
+    const ledger = computeMonthlyHoursLedger(activeMonth);
+    if (!ledger.rows.length) {
+      showToast('No hay trabajos registrados en este período para exportar.');
+      return;
+    }
+    const csv = buildMonthlyCsvString(activeMonth);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -2212,6 +4228,21 @@
    * ======================================================================== */
   function bindEvents() {
     document.getElementById('themeToggleBtn').addEventListener('click', toggleTheme);
+
+    document.getElementById('demoProfileSwitch').addEventListener('change', (e) => {
+      if (online) return;
+      demoRole = e.target.value;
+      try { localStorage.setItem(STORAGE.demoRole, demoRole); } catch {}
+      if (document.getElementById('detailDialog').open) closeDrawerNow();
+      currentFilter = 'todos';
+      syncAuthUI();
+      updateNavCounter();
+      if (demoRole === 'admin' || demoRole === 'sistemas_uca') {
+        switchView('dashboard');
+      } else {
+        switchView(currentView === 'report' ? 'report' : currentView === 'dashboard' ? 'dashboard' : 'newTicket');
+      }
+    });
 
     document.getElementById('logoutBtn').addEventListener('click', async () => {
       try {
@@ -2248,7 +4279,6 @@
       switchView('dashboard');
     });
 
-    // Login form
     document.getElementById('loginForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const emailEl = document.getElementById('loginEmail');
@@ -2276,15 +4306,25 @@
       }
     });
 
-    // Filtros, período y buscador del Portal de Tickets
-    document.querySelectorAll('.filter-tab').forEach(tab => {
+    // Filtros horizontales + scroll arrows + buscador
+    const tabsEl = document.getElementById('dashboardFilterTabs');
+    tabsEl.querySelectorAll('.filter-tab').forEach(tab => {
       tab.addEventListener('click', () => {
-        document.querySelectorAll('.filter-tab').forEach(t => t.classList.remove('active'));
-        tab.classList.add('active');
         currentFilter = tab.dataset.filter;
-        document.querySelectorAll('.filter-tab').forEach(b => b.setAttribute('aria-pressed', String(b === tab)));
+        syncFilterButtons();
+        tab.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
         renderDashboard();
       });
+    });
+
+    tabsEl.addEventListener('scroll', updateFilterRailOverflow, { passive: true });
+    window.addEventListener('resize', updateFilterRailOverflow);
+
+    document.getElementById('filterScrollPrev').addEventListener('click', () => {
+      tabsEl.scrollBy({ left: -170, behavior: 'smooth' });
+    });
+    document.getElementById('filterScrollNext').addEventListener('click', () => {
+      tabsEl.scrollBy({ left: 170, behavior: 'smooth' });
     });
 
     document.getElementById('searchTicketsInput').addEventListener('input', renderDashboard);
@@ -2305,48 +4345,59 @@
 
     // Ajuste de saldo (solo Karín)
     document.getElementById('btnOpenBalanceAdjust').addEventListener('click', openBalanceAdjustDialog);
-    document.getElementById('btnCloseBalanceAdjust').addEventListener('click', () => {
-      document.getElementById('balanceAdjustDialog').close('');
-    });
-    document.getElementById('btnCancelBalanceAdjust').addEventListener('click', () => {
-      document.getElementById('balanceAdjustDialog').close('');
-    });
+    document.getElementById('btnCloseBalanceAdjust').addEventListener('click', () => document.getElementById('balanceAdjustDialog').close(''));
+    document.getElementById('btnCancelBalanceAdjust').addEventListener('click', () => document.getElementById('balanceAdjustDialog').close(''));
     document.getElementById('balanceAdjustForm').addEventListener('submit', handleBalanceAdjustSubmit);
 
-    // Visor de imágenes adjuntas
+    // Visor de imágenes
     const lightboxDlg = document.getElementById('imageLightboxDialog');
-    document.getElementById('btnCloseLightbox').addEventListener('click', () => {
-      lightboxDlg.close('');
-    });
-    lightboxDlg.addEventListener('close', () => {
-      document.getElementById('lightboxImg').removeAttribute('src');
+    document.getElementById('btnCloseLightbox').addEventListener('click', () => lightboxDlg.close(''));
+    lightboxDlg.addEventListener('close', () => document.getElementById('lightboxImg').removeAttribute('src'));
+
+    // Drawer de detalle/gestión (sin cierre en backdrop; guardia de cambios sin guardar)
+    const detailDlg = document.getElementById('detailDialog');
+    document.getElementById('btnCloseDetailDialog').addEventListener('click', requestCloseDrawer);
+    detailDlg.addEventListener('cancel', (e) => {
+      e.preventDefault();
+      requestCloseDrawer();
     });
 
-    // Drawer de ticket
-    document.getElementById('btnCloseDetailDialog').addEventListener('click', () => {
-      document.getElementById('detailDialog').close('');
-    });
-    document.getElementById('btnSaveTicketChanges').addEventListener('click', saveDrawerTicketChanges);
-    document.getElementById('btnCopyTicketSummary').addEventListener('click', copyActiveTicketSummary);
-    document.getElementById('btnDeleteFromDrawer').addEventListener('click', () => {
-      if (activeTicketId) requestDeleteTicket(activeTicketId);
+    document.getElementById('btnKeepEditingUnsaved').addEventListener('click', hideUnsavedBanner);
+    document.getElementById('btnDiscardUnsaved').addEventListener('click', () => {
+      const pending = drawerState.pendingExitAction;
+      hideUnsavedBanner();
+      if (!pending) return;
+      if (pending.kind === 'closeDrawer') {
+        closeDrawerNow();
+      } else if (pending.kind === 'leaveInlinePanel') {
+        if (drawerState.finalizeAttachment?.previewUrl) URL.revokeObjectURL(drawerState.finalizeAttachment.previewUrl);
+        drawerState.activeInlinePanel = null;
+        drawerState.cancelReason = '';
+        drawerState.finalizeResult = '';
+        drawerState.finalizeAttachment = null;
+        drawerState.correctReason = '';
+        drawerState.blockError = '';
+        renderDrawerContent();
+      }
     });
 
-    document.getElementById('editRequestKind').addEventListener('change', refreshDrawerScopeVerdict);
-    document.getElementById('editEstimatedHours').addEventListener('input', refreshDrawerScopeVerdict);
-    document.getElementById('scopeCriteriaContainer').addEventListener('change', refreshDrawerScopeVerdict);
-
-    // Confirmación nativa de borrado
-    const confirmDlg = document.getElementById('confirmDeleteDialog');
-    confirmDlg.addEventListener('close', () => {
-      const choice = confirmDlg.returnValue;
-      confirmDlg.returnValue = '';
-      if (choice === 'confirm' && pendingDeleteTicketId) {
-        const toDelete = pendingDeleteTicketId;
-        pendingDeleteTicketId = null;
-        executeDeleteTicket(toDelete);
-      } else {
-        pendingDeleteTicketId = null;
+    document.getElementById('btnRefreshConflictTicket').addEventListener('click', async () => {
+      try {
+        if (online) await loadSharedTickets();
+        const fresh = TicketStore.getTicketById(drawerState.ticketId);
+        if (!fresh) {
+          closeDrawerNow();
+          renderDashboard();
+          return;
+        }
+        syncDrawerStateWithTicket(fresh);
+        updateNavCounter();
+        renderDashboard();
+        if (isReportAllowed()) renderReport();
+        renderDrawerContent();
+        showToast('Datos del ticket actualizados.');
+      } catch (err) {
+        showToast(err.message);
       }
     });
   }
@@ -2374,11 +4425,21 @@
     } else {
       try {
         updateNavCounter();
-        renderDashboard();
+        switchView(canManage() || isSystems() ? 'dashboard' : 'newTicket');
         renderReport();
       } catch (error) {
         showToast(error.message);
       }
     }
   });
+
+  // Exposición de utilidades puras para pruebas automatizadas
+  window.__UCA_TICKETERA_TEST_API__ = {
+    computeMonthlyHoursLedger,
+    formatDurationHuman,
+    formatHoursFromMinutes,
+    buildMonthlyCsvString,
+    sanitizeTicketForRole,
+    TicketStore
+  };
 })();

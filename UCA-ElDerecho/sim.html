@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Simulación separada — Personal UCA vs. Gestión Karín</title>
+  <link rel="icon" type="image/png" href="https://assets.zyrosite.com/cdn-cgi/image/format=auto,w=32,h=32,fit=crop,f=png/mv0lGExe8ySg27l9/favicon-karin-AR0VG83LXwT9lnw8.png">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bar-bg: #111116;
+      --bar-fg: #f4f4f8;
+      --bar-muted: #b8b8c8;
+      --bar-border: #2a2a36;
+      --accent: #f3ca00;
+      --accent-fg: #111116;
+      --karin-badge: #f3ca00;
+      --bg-canvas: #191922;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: "Open Sans", system-ui, -apple-system, sans-serif;
+      background: var(--bg-canvas);
+      color: var(--bar-fg);
+      overflow: hidden;
+    }
+
+    .sim-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+    }
+
+    .sim-topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem 1rem;
+      padding: 0.65rem 1rem;
+      background: var(--bar-bg);
+      border-bottom: 1px solid var(--bar-border);
+      flex: 0 0 auto;
+    }
+
+    .sim-title-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 0.12rem;
+    }
+
+    .sim-title {
+      font-size: 0.92rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: var(--bar-fg);
+    }
+
+    .sim-sub {
+      font-size: 0.76rem;
+      color: var(--bar-muted);
+    }
+
+    .sim-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.45rem;
+    }
+
+    .sim-seg {
+      display: inline-flex;
+      background: #1b1b24;
+      border: 1px solid var(--bar-border);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .sim-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--bar-muted);
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 0.38rem 0.68rem;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .sim-btn:hover {
+      color: var(--bar-fg);
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .sim-btn[aria-pressed="true"] {
+      background: var(--accent);
+      color: var(--accent-fg);
+    }
+
+    .sim-btn-outline {
+      border-color: var(--bar-border);
+      background: #1b1b24;
+      color: var(--bar-fg);
+    }
+
+    .sim-btn-outline:hover {
+      border-color: #46465a;
+      background: #232330;
+    }
+
+    .sim-status-pill {
+      font-size: 0.74rem;
+      color: var(--accent);
+      padding: 0.25rem 0.55rem;
+      border-radius: 999px;
+      background: rgba(243, 202, 0, 0.12);
+      border: 1px solid rgba(243, 202, 0, 0.35);
+      display: none;
+    }
+
+    .sim-status-pill.is-visible {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+
+    .sim-grid {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 2px;
+      background: var(--bar-border);
+    }
+
+    .sim-grid[data-layout="uca"] {
+      grid-template-columns: 1fr;
+    }
+
+    .sim-grid[data-layout="uca"] .sim-pane[data-pane="admin"] {
+      display: none;
+    }
+
+    .sim-grid[data-layout="admin"] {
+      grid-template-columns: 1fr;
+    }
+
+    .sim-grid[data-layout="admin"] .sim-pane[data-pane="uca"] {
+      display: none;
+    }
+
+    .sim-pane {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      background: #ffffff;
+    }
+
+    .sim-pane-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      padding: 0.45rem 0.85rem;
+      background: #171720;
+      border-bottom: 1px solid var(--bar-border);
+      flex: 0 0 auto;
+    }
+
+    .sim-pane-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: #ffffff;
+    }
+
+    .sim-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      display: inline-block;
+    }
+
+    .sim-dot.uca {
+      background: #60a5fa;
+    }
+
+    .sim-dot.admin {
+      background: var(--karin-badge);
+    }
+
+    .sim-pane-url {
+      font-size: 0.72rem;
+      color: var(--bar-muted);
+      text-decoration: none;
+    }
+
+    .sim-pane-url:hover {
+      color: #ffffff;
+      text-decoration: underline;
+    }
+
+    iframe {
+      width: 100%;
+      flex: 1 1 auto;
+      min-height: 0;
+      border: 0;
+      background: transparent;
+    }
+
+    @media (max-width: 960px) {
+      .sim-grid {
+        grid-template-columns: 1fr;
+        grid-template-rows: 1fr 1fr;
+      }
+      .sim-grid[data-layout="uca"],
+      .sim-grid[data-layout="admin"] {
+        grid-template-rows: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="sim-shell">
+    <div class="sim-topbar">
+      <div class="sim-title-wrap">
+        <span class="sim-title">Simulación separada — El Derecho (UCA)</span>
+        <span class="sim-sub">Selector de perfil oculto dentro de cada vista · Si cargás o gestionás un ticket en una vista, la otra se actualiza automáticamente</span>
+      </div>
+      <div class="sim-controls">
+        <span class="sim-status-pill" id="syncBadge">Sincronizado</span>
+        <div class="sim-seg" role="group" aria-label="Disposición de vistas">
+          <button type="button" class="sim-btn" data-layout-btn="split" aria-pressed="true">Lado a lado</button>
+          <button type="button" class="sim-btn" data-layout-btn="admin" aria-pressed="false">Solo Karín (Gestión)</button>
+          <button type="button" class="sim-btn" data-layout-btn="uca" aria-pressed="false">Solo Personal UCA</button>
+        </div>
+        <button type="button" class="sim-btn sim-btn-outline" id="btnToggleBothThemes">Tema claro / oscuro</button>
+        <button type="button" class="sim-btn sim-btn-outline" id="btnSyncNow">Actualizar ambas vistas</button>
+        <button type="button" class="sim-btn sim-btn-outline" id="btnResetDemo">Reiniciar datos demo</button>
+      </div>
+    </div>
+
+    <div class="sim-grid" id="simGrid" data-layout="split">
+      <section class="sim-pane" data-pane="uca">
+        <div class="sim-pane-head">
+          <span class="sim-pane-tag"><span class="sim-dot uca"></span>Cuenta 1: Personal de la UCA (solo alta, seguimiento público y reporte)</span>
+          <a class="sim-pane-url" href="./index.html?preview=local&amp;role=el_derecho" target="_blank" rel="noopener">Abrir aparte ↗</a>
+        </div>
+        <iframe id="frameUca" src="./index.html?preview=local&amp;role=el_derecho" title="Portal Personal de la UCA"></iframe>
+      </section>
+
+      <section class="sim-pane" data-pane="admin">
+        <div class="sim-pane-head">
+          <span class="sim-pane-tag"><span class="sim-dot admin"></span>Cuenta 2: Gestión Karín (revisión, prioridades, horas internas y cierres)</span>
+          <a class="sim-pane-url" href="./index.html?preview=local&amp;role=admin" target="_blank" rel="noopener">Abrir aparte ↗</a>
+        </div>
+        <iframe id="frameAdmin" src="./index.html?preview=local&amp;role=admin" title="Portal Gestión de Karín"></iframe>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const grid = document.getElementById('simGrid');
+      const frameUca = document.getElementById('frameUca');
+      const frameAdmin = document.getElementById('frameAdmin');
+      const syncBadge = document.getElementById('syncBadge');
+      let badgeTimer = null;
+      let bootGraceUntil = Date.now() + 1200;
+
+      const DATA_KEYS = new Set([
+        'uca_elderecho_tickets_v2',
+        'uca_elderecho_carryover_v2',
+        'uca_elderecho_balance_adjustments_v2',
+        'uca_elderecho_area_catalog_v2'
+      ]);
+
+      function hideSwitcherInsideFrame(frame) {
+        try {
+          const doc = frame.contentDocument;
+          if (!doc || !doc.head) return;
+          if (!doc.getElementById('sim-hide-switcher')) {
+            const style = doc.createElement('style');
+            style.id = 'sim-hide-switcher';
+            style.textContent = '#demoProfileSwitch { display: none !important; }';
+            doc.head.appendChild(style);
+          }
+        } catch {}
+      }
+
+      frameUca.addEventListener('load', () => hideSwitcherInsideFrame(frameUca));
+      frameAdmin.addEventListener('load', () => hideSwitcherInsideFrame(frameAdmin));
+
+      document.querySelectorAll('[data-layout-btn]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-layout-btn');
+          grid.setAttribute('data-layout', mode);
+          document.querySelectorAll('[data-layout-btn]').forEach(other => {
+            other.setAttribute('aria-pressed', String(other === btn));
+          });
+        });
+      });
+
+      function showSyncNotice(msg) {
+        syncBadge.textContent = msg;
+        syncBadge.classList.add('is-visible');
+        clearTimeout(badgeTimer);
+        badgeTimer = setTimeout(() => syncBadge.classList.remove('is-visible'), 2800);
+      }
+
+      function safeReloadFrame(frame) {
+        try {
+          const doc = frame.contentDocument;
+          if (!doc) return false;
+          const dialogOpen = Boolean(doc.getElementById('detailDialog')?.open);
+          const hasDraftTitle = Boolean(doc.getElementById('ticketTitle')?.value?.trim());
+          const hasDraftDesc = Boolean(doc.getElementById('ticketDescription')?.value?.trim());
+          if (dialogOpen || hasDraftTitle || hasDraftDesc) {
+            showSyncNotice('Hay novedades: usá "Actualizar ambas vistas" cuando cierres el editor');
+            return false;
+          }
+          frame.contentWindow.location.reload();
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      window.addEventListener('storage', (ev) => {
+        if (Date.now() < bootGraceUntil) return;
+        if (!ev.key || !DATA_KEYS.has(ev.key)) return;
+        const fromUrl = String(ev.url || '');
+        if (fromUrl.includes('role=el_derecho')) {
+          if (safeReloadFrame(frameAdmin)) showSyncNotice('Vista Karín actualizada');
+        } else if (fromUrl.includes('role=admin')) {
+          if (safeReloadFrame(frameUca)) showSyncNotice('Vista Personal UCA actualizada');
+        }
+      });
+
+      document.getElementById('btnToggleBothThemes').addEventListener('click', () => {
+        try {
+          const cur = frameUca.contentDocument?.documentElement?.getAttribute('data-theme') || 'light';
+          const target = cur === 'dark' ? 'light' : 'dark';
+          [frameUca, frameAdmin].forEach((f) => {
+            const d = f.contentDocument;
+            if (!d) return;
+            const nowTheme = d.documentElement.getAttribute('data-theme') || 'light';
+            if (nowTheme !== target) d.getElementById('themeToggleBtn')?.click();
+          });
+        } catch {}
+      });
+
+      document.getElementById('btnSyncNow').addEventListener('click', () => {
+        bootGraceUntil = Date.now() + 1000;
+        frameUca.contentWindow.location.reload();
+        frameAdmin.contentWindow.location.reload();
+        showSyncNotice('Ambas vistas sincronizadas');
+      });
+
+      document.getElementById('btnResetDemo').addEventListener('click', () => {
+        bootGraceUntil = Date.now() + 1200;
+        Object.keys(localStorage).forEach(k => {
+          if (k.startsWith('uca_elderecho_') || DATA_KEYS.has(k)) localStorage.removeItem(k);
+        });
+        frameUca.contentWindow.location.reload();
+        frameAdmin.contentWindow.location.reload();
+        showSyncNotice('Datos demo restablecidos');
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -4,20 +4,12 @@ La guía de instalación, variables de entorno (`ED_DB_*`, `ED_MES_INICIO`, `ED_
 
 ## Archivos y responsabilidades
 
-- `index.html` y `css/styles.css`: formulario único *Generar ticket*, *Portal de tickets*, tarjetas limpias de solo lectura, *Reporte mensual de horas*, drawer de detalle/gestión, visor de imágenes adjuntas y modal exclusivo de ajuste de saldo.
-- `js/config.js`: catálogo de las 5 áreas de atención (*Gestión y soporte*, *Diseño y navegación*, *Búsquedas*, *Pagos y accesos*, *Informes y actividad*), mapa de compatibilidad `legacyCategoryMap`, equipos responsables (`Equipo Técnico Karín`, `Sistemas UCA`, `Karín y Sistemas UCA`), límites de adjuntos y datos de ejemplo locales.
-- `js/app.js`: sesión por cuenta, carga de capturas (archivo, arrastrar/soltar y `Ctrl + V`), toggletips accesibles (`interestfor` + `popover="hint"` + fallback local sin CDN), motor FIFO compartido entre portal/tarjetas/reporte, CSV neutralizado contra inyección de fórmulas y gestión de intervenciones fechadas.
-- `api/db.php`: sesión estricta, conexión PDO y función `canAccessReport()`.
+- `index.html` y `css/styles.css`: formulario único *Generar ticket* (con reintento de adjuntos sobre el mismo ticket), *Portal de tickets* (con 3 KPIs, filtros horizontales con flechas en móvil), tarjetas limpias, *Reporte mensual de horas* (CSV + PDF), drawer del 70 % en escritorio / 100 % en móvil con guardia en línea de cambios sin guardar y conflicto de concurrencia, visor lightbox y modal exclusivo de ajuste de saldo. Contrastes verificados para modo claro y modo oscuro (`assets/karin-oscuro.png` + sello UCA blanco).
+- `js/config.js`: catálogo de las 5 áreas de atención, mapa `legacyCategoryMap`, catálogo base de áreas responsables (`Karín`, `Sistemas UCA`, `Biblioteca`), límites de adjuntos y datos semilla en minutos exactos.
+- `js/app.js`: sesión por perfil, reintento idempotente de adjuntos en alta y staging atómico en actualizaciones/finalización, motor FIFO en minutos exactos compartido entre portal/tarjetas/reporte, sanitización estricta de datos por rol y exportación CSV/PDF.
+- `api/db.php`: sesión estricta, conexión PDO, `canAccessReport()` (habilitado por defecto para `admin` y `el_derecho`), normalización de áreas (`normalizeAreaKey`) y helper `isSystemsTicketRow()`.
 - `api/login.php`: inicio, verificación y cierre de sesión con protección contra fuerza bruta y CSRF.
-- `api/tickets.php`: alta vinculada estrictamente al usuario autenticado (`solicitante_id`, `solicitante_nombre`, `solicitante_email`), lectura filtrada por rol, edición/eliminación exclusiva para `admin` con concurrencia optimista (`version`) e historial transaccional.
-- `api/adjuntos.php`: carga autenticada de imágenes PNG/JPG/WebP/GIF (hasta 5 MB, máx. 5 por ticket, verificadas con `finfo` y `getimagesizefromstring`) y entrega segura con `Content-Security-Policy: default-src 'none'; sandbox` y `X-Content-Type-Options: nosniff`.
-- `api/bolsa.php`: endpoint exclusivo para `admin` para registrar ajustes de saldo inicial o correcciones (`0..30 h`) con motivo obligatorio y registro de auditoría en `bolsa_mensual_ajustes` y `ticketera_historial`.
-- `database.sql` y `.htaccess`: esquema completo e importable sobre bases previas, y cabeceras CSP (`script-src 'self'`, `img-src 'self' blob: data: https://assets.zyrosite.com`).
-
-## Identidad gráfica
-
-- **Tipografías:** `Bebas Neue` (títulos, navegación, KPIs, botones principales) y `Open Sans` (formularios, tarjetas de detalle, tablas y botones secundarios).
-- **Paleta:** Amarillo Karín `#FCBB15` (tinta `#D99B00` en modo claro), grafito `#0B0B0E` / `#141419` en oscuro y hueso `#F6F6FA` / `#FFFFFF` en claro.
-- **Modo por defecto:** Claro, con alternancia sincronizada a oscuro (`assets/karin-oscuro.png` y sello UCA invertido automáticamente).
-- **Cero emojis:** Solo SVG lineales minimalistas en toda la interfaz.
-- **Sello UCA sutil:** Presente en el header general, pie de login y footer institucional (sin duplicarlo dentro de la hoja del reporte).
+- `api/tickets.php`: alta vinculada al usuario autenticado (`Pendiente de revisión`, sin prioridad ni responsables iniciales), lectura aislada por rol (`el_derecho` nunca recibe notas, motivos internos ni adjuntos internos; `sistemas_uca` solo ve tickets con responsabilidad o derivación a Sistemas UCA sin horas ni correos) y acciones PUT exclusivas para `admin` (`start_maintenance`, `derive_budget`, `update_management`, `add_update`, `cancel_ticket`, `finalize_ticket`, `correct_time`) con concurrencia optimista e idempotencia por `operationKey`.
+- `api/adjuntos.php`: carga de imágenes y PDFs (staging atómico para actualizaciones/cierres y carga con reintento controlado en creación) y descarga segura verificando visibilidad y rol en cada `GET`.
+- `api/bolsa.php`: endpoint exclusivo para `admin` para ajustes de saldo (`0..30 h`) con auditoría.
+- `database.sql` y `.htaccess`: esquema completo e idempotente (`ticketera_actualizaciones`, `ticketera_catalogo_areas`, columnas nuevas en `tickets` y `ticketera_adjuntos`, migración de estados previos) y cabeceras CSP (`script-src 'self'`).

@@ -25,7 +25,7 @@ window.UCA_TICKETERA_CONFIG = {
     ucaLogoPath: 'assets/logo-uca.png'
   },
 
-  demoStartMonth: '2026-11',
+  demoStartMonth: '2026-10',
   auth: {
     loginEndpoint: 'api/login.php',
     ticketsEndpoint: 'api/tickets.php',
@@ -36,27 +36,29 @@ window.UCA_TICKETERA_CONFIG = {
   attachments: {
     maxFiles: 5,
     maxBytesPerFile: 5 * 1024 * 1024,
-    allowedMimes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+    allowedCreationMimes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+    allowedUpdateMimes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf']
   },
 
   contract: {
     monthlyHoursIncluded: 30,
     maxCarryoverHours: 30,
     carryoverConsumedFirst: true,
-    minorAdjustmentMaxHours: 6,
     monthlyFeeArs: 1600000,
     hourlyReferenceArs: 53333.33,
     contractDurationMonths: 12,
     storageKeys: {
-      tickets: 'uca_elderecho_tickets_v1',
-      carryoverByMonth: 'uca_elderecho_carryover_v1',
-      balanceAdjustments: 'uca_elderecho_balance_adjustments_v1',
+      tickets: 'uca_elderecho_tickets_v2',
+      carryoverByMonth: 'uca_elderecho_carryover_v2',
+      balanceAdjustments: 'uca_elderecho_balance_adjustments_v2',
+      areaCatalog: 'uca_elderecho_area_catalog_v2',
+      demoRole: 'uca_elderecho_demo_role_v2',
       theme: 'color-scheme'
     }
   },
 
   /**
-   * 5 áreas de atención visibles en el formulario y en el reporte mensual
+   * 5 áreas de atención visibles en el formulario, gestión y reporte mensual
    */
   serviceCategories: [
     {
@@ -109,13 +111,12 @@ window.UCA_TICKETERA_CONFIG = {
   },
 
   /**
-   * Equipos responsables disponibles (incluye responsabilidad compartida)
+   * Catálogo inicial de áreas responsables / derivación (extensible desde el drawer)
    */
-  assigneePresets: [
-    'Sin asignar',
-    'Equipo Técnico Karín',
+  baseResponsibleAreas: [
+    'Karín',
     'Sistemas UCA',
-    'Karín y Sistemas UCA'
+    'Biblioteca'
   ],
 
   priorities: [
@@ -149,165 +150,331 @@ window.UCA_TICKETERA_CONFIG = {
     }
   ],
 
-  scopeCriteria: [
-    {
-      id: 'existingComponentOnly',
-      title: 'Alcance en componente existente',
-      minorText: 'Modifica una pantalla, componente o función existente, sin crear otra ni rediseñar áreas completas.'
-    },
-    {
-      id: 'withinSixHours',
-      title: 'Tiempo estimado hasta 6 horas',
-      minorText: 'Hasta 6 horas estimadas por solicitud (o conjunto vinculado), incluidas revisión y pruebas.'
-    },
-    {
-      id: 'noDataOrIntegrationChanges',
-      title: 'Sin cambios en datos o integraciones',
-      minorText: 'No cambia estructuras de datos, relaciones documentales, integraciones externas ni reglas críticas (pagos/accesos).'
-    },
-    {
-      id: 'localizedLowRisk',
-      title: 'Impacto localizado y bajo riesgo',
-      minorText: 'Alcance localizado, bajo riesgo operativo y comprobaciones habituales.'
-    }
-  ],
-
   statuses: [
-    { id: 'Nuevo', badgeClass: 'status-nuevo' },
-    { id: 'En diagnóstico', badgeClass: 'status-diagnostico' },
-    { id: 'Validación de alcance', badgeClass: 'status-alcance' },
-    { id: 'Derivado a Sistemas UCA', badgeClass: 'status-uca' },
+    { id: 'Pendiente de revisión', badgeClass: 'status-pendiente' },
     { id: 'En ejecución', badgeClass: 'status-ejecucion' },
-    { id: 'En pruebas / QA', badgeClass: 'status-qa' },
-    { id: 'Esperando El Derecho', badgeClass: 'status-espera' },
-    { id: 'Presupuesto aparte', badgeClass: 'status-mayor' },
-    { id: 'Resuelto', badgeClass: 'status-resuelto' }
+    { id: 'En espera', badgeClass: 'status-espera' },
+    { id: 'Finalizado', badgeClass: 'status-finalizado' },
+    { id: 'Cancelado', badgeClass: 'status-cancelado' },
+    { id: 'Derivada para presupuesto', badgeClass: 'status-derivada' }
   ],
 
   seedCarryoverByMonth: {
-    '2026-11': 15
+    '2026-10': 0
   },
 
   seedTickets: [
     {
       id: 'ED-001',
-      title: 'Documentos de jurisprudencia recientes no aparecen en filtro por tribunal',
-      requestKind: 'mantenimiento',
+      title: 'Documentos recientes no aparecen en el filtro por tribunal',
       category: 'busquedas',
+      originalCategory: 'busquedas',
       priority: 'alta',
       status: 'En ejecución',
-      requesterName: 'Equipo Editorial El Derecho',
-      requesterEmail: 'redaccion@elderecho.uca.edu.ar',
+      scopeFrame: 'mantenimiento',
+      requesterName: 'María González',
+      requesterEmail: 'maria.gonzalez@elderecho.uca.edu.ar',
       description: 'Al filtrar los fallos cargados en las últimas 48 horas por cámara comercial, algunos documentos no aparecen en los resultados del buscador.',
-      linkedGroup: '',
-      involvesAwsOrBackups: false,
-      scopeCriteria: {
-        existingComponentOnly: true,
-        withinSixHours: true,
-        noDataOrIntegrationChanges: true,
-        localizedLowRisk: true
-      },
-      estimatedHours: 3.5,
-      hoursLogged: 2.5,
+      responsibles: ['Karín', 'Sistemas UCA'],
+      derivationAreas: [],
+      derivationReason: '',
+      waitingReason: '',
+      cancellationReason: '',
+      closureResult: '',
+      closedBy: '',
+      closedAt: '',
+      involvesAwsOrBackups: true,
       billingMode: 'bolsa',
       separateQuoteRef: '',
-      assignee: 'Equipo Técnico Karín',
-      createdAt: '2026-11-04T09:30',
-      firstResponseAt: '2026-11-04T11:15',
       billingMonth: '2026-11',
-      technicalNotes: 'Se detectó desfasaje en la indexación incremental. Reindexación controlada en pruebas.',
+      createdAt: '2026-11-25T09:00',
+      firstResponseAt: '2026-11-25T10:00',
       attachments: [],
-      workLogs: []
+      timeline: [
+        {
+          id: 104,
+          type: 'actualizacion',
+          visibility: 'internal',
+          authorName: 'Karín',
+          text: 'Coordinar la validación con Sistemas UCA.',
+          createdAt: '2026-11-25T12:00',
+          attachments: []
+        },
+        {
+          id: 103,
+          type: 'actualizacion',
+          visibility: 'public',
+          authorName: 'Karín',
+          text: 'Aplicamos una corrección y estamos verificando los resultados.',
+          createdAt: '2026-11-25T11:45',
+          workDate: '2026-11-25',
+          durationMinutes: 75,
+          workCategory: 'busquedas',
+          workResponsibles: ['Karín', 'Sistemas UCA'],
+          workBillingMode: 'bolsa',
+          corrections: [],
+          attachments: []
+        },
+        {
+          id: 102,
+          type: 'actualizacion',
+          visibility: 'public',
+          authorName: 'Karín',
+          text: 'Revisamos el filtro y detectamos el origen del problema.',
+          createdAt: '2026-11-25T10:00',
+          workDate: '2026-11-25',
+          durationMinutes: 45,
+          workCategory: 'busquedas',
+          workResponsibles: ['Karín', 'Sistemas UCA'],
+          workBillingMode: 'bolsa',
+          corrections: [],
+          attachments: []
+        },
+        {
+          id: 101,
+          type: 'inicio',
+          visibility: 'public',
+          authorName: 'Karín',
+          text: 'El equipo de soporte inició la atención dentro del mantenimiento.',
+          metadata: { estado: 'En ejecución', prioridad: 'alta', responsables: ['Karín', 'Sistemas UCA'] },
+          createdAt: '2026-11-25T09:15',
+          attachments: []
+        },
+        {
+          id: 100,
+          type: 'alta',
+          visibility: 'public',
+          authorName: 'María González',
+          text: 'María González envió la solicitud.',
+          metadata: { estadoInicial: 'Pendiente de revisión' },
+          createdAt: '2026-11-25T09:00',
+          attachments: []
+        }
+      ]
     },
     {
       id: 'ED-002',
-      title: 'Ajuste de jerarquía visual y textos en mensajes de renovación de suscripción',
-      requestKind: 'mejora',
-      category: 'diseno_navegacion',
-      priority: 'baja',
-      status: 'Resuelto',
-      requesterName: 'Coordinación Comercial',
-      requesterEmail: 'suscripciones@elderecho.uca.edu.ar',
-      description: 'Actualizar el texto informativo de vencimiento y ajustar el espaciado y contraste del botón de confirmación en la pantalla actual de cuenta.',
-      linkedGroup: '',
+      title: 'Error al descargar fallos en PDF',
+      category: 'gestion_soporte',
+      originalCategory: 'gestion_soporte',
+      priority: null,
+      status: 'Pendiente de revisión',
+      scopeFrame: null,
+      requesterName: 'Leonardo Pérez',
+      requesterEmail: 'leonardo.perez@elderecho.uca.edu.ar',
+      description: 'Al intentar descargar un fallo desde la vista de jurisprudencia, se muestra un error 500 y no se genera el archivo PDF.',
+      responsibles: [],
+      derivationAreas: [],
+      derivationReason: '',
+      waitingReason: '',
+      cancellationReason: '',
+      closureResult: '',
+      closedBy: '',
+      closedAt: '',
       involvesAwsOrBackups: false,
-      scopeCriteria: {
-        existingComponentOnly: true,
-        withinSixHours: true,
-        noDataOrIntegrationChanges: true,
-        localizedLowRisk: true
-      },
-      estimatedHours: 2.0,
-      hoursLogged: 2.0,
       billingMode: 'bolsa',
       separateQuoteRef: '',
-      assignee: 'Equipo Técnico Karín',
-      createdAt: '2026-11-06T14:10',
-      firstResponseAt: '2026-11-07T10:00',
       billingMonth: '2026-11',
-      technicalNotes: 'Cambios aplicados sobre el componente existente y validados en desktop y móvil.',
+      createdAt: '2026-11-24T16:32',
+      firstResponseAt: '',
       attachments: [],
-      workLogs: []
+      timeline: [
+        {
+          id: 200,
+          type: 'alta',
+          visibility: 'public',
+          authorName: 'Leonardo Pérez',
+          text: 'Leonardo Pérez envió la solicitud.',
+          metadata: { estadoInicial: 'Pendiente de revisión' },
+          createdAt: '2026-11-24T16:32',
+          attachments: []
+        }
+      ]
     },
     {
       id: 'ED-003',
-      title: 'Pico de consumo de CPU en horarios de mayor consulta y revisión de snapshot',
-      requestKind: 'mantenimiento',
-      category: 'gestion_soporte',
-      priority: 'normal',
-      status: 'Derivado a Sistemas UCA',
-      requesterName: 'Mesa Operativa El Derecho',
-      requesterEmail: 'operaciones@elderecho.uca.edu.ar',
-      description: 'Se observaron demoras intermitentes entre las 11:00 y 12:30. Se requiere revisar recursos del entorno y confirmar ventana de snapshots con Sistemas UCA.',
-      linkedGroup: '',
-      involvesAwsOrBackups: true,
-      scopeCriteria: {
-        existingComponentOnly: true,
-        withinSixHours: true,
-        noDataOrIntegrationChanges: true,
-        localizedLowRisk: true
-      },
-      estimatedHours: 2.0,
-      hoursLogged: 1.5,
+      title: 'Ajuste de textos y espaciado en mensajes de renovación',
+      category: 'diseno_navegacion',
+      originalCategory: 'diseno_navegacion',
+      priority: 'baja',
+      status: 'Finalizado',
+      scopeFrame: 'mantenimiento',
+      requesterName: 'Ana Ruiz',
+      requesterEmail: 'ana.ruiz@elderecho.uca.edu.ar',
+      description: 'Actualizar el texto informativo de vencimiento y ajustar el espaciado del botón de confirmación en la pantalla actual de cuenta.',
+      responsibles: ['Karín'],
+      derivationAreas: [],
+      derivationReason: '',
+      waitingReason: '',
+      cancellationReason: '',
+      closureResult: 'Se actualizaron los textos de renovación y se ajustó el contraste y espaciado en escritorio y móvil.',
+      closedBy: 'Karín',
+      closedAt: '2026-11-08T17:30',
+      involvesAwsOrBackups: false,
       billingMode: 'bolsa',
       separateQuoteRef: '',
-      assignee: 'Karín y Sistemas UCA',
-      createdAt: '2026-11-10T11:45',
-      firstResponseAt: '2026-11-10T15:20',
       billingMonth: '2026-11',
-      technicalNotes: 'Diagnóstico desde logs enviado a Sistemas UCA. En seguimiento conjunto.',
+      createdAt: '2026-11-06T14:10',
+      firstResponseAt: '2026-11-07T10:00',
       attachments: [],
-      workLogs: []
+      timeline: [
+        {
+          id: 303,
+          type: 'finalizacion',
+          visibility: 'public',
+          authorName: 'Karín',
+          text: 'Se actualizaron los textos de renovación y se ajustó el contraste y espaciado en escritorio y móvil.',
+          createdAt: '2026-11-08T17:30',
+          attachments: []
+        },
+        {
+          id: 302,
+          type: 'actualizacion',
+          visibility: 'public',
+          authorName: 'Karín',
+          text: 'Ajustes aplicados sobre la vista de renovación y validados en desktop y móvil.',
+          createdAt: '2026-11-07T10:00',
+          workDate: '2026-11-07',
+          durationMinutes: 120,
+          workCategory: 'diseno_navegacion',
+          workResponsibles: ['Karín'],
+          workBillingMode: 'bolsa',
+          corrections: [],
+          attachments: []
+        },
+        {
+          id: 301,
+          type: 'inicio',
+          visibility: 'public',
+          authorName: 'Karín',
+          text: 'El equipo de soporte inició la atención dentro del mantenimiento.',
+          metadata: { estado: 'En ejecución', prioridad: 'baja', responsables: ['Karín'] },
+          createdAt: '2026-11-06T15:00',
+          attachments: []
+        },
+        {
+          id: 300,
+          type: 'alta',
+          visibility: 'public',
+          authorName: 'Ana Ruiz',
+          text: 'Ana Ruiz envió la solicitud.',
+          metadata: { estadoInicial: 'Pendiente de revisión' },
+          createdAt: '2026-11-06T14:10',
+          attachments: []
+        }
+      ]
     },
     {
       id: 'ED-004',
-      title: 'Nuevo módulo de alertas temáticas personalizadas por correo con integración CRM',
-      requestKind: 'mejora',
-      category: 'pagos_accesos',
-      priority: 'baja',
-      status: 'Presupuesto aparte',
+      title: 'Resúmenes de fallos con inteligencia artificial',
+      category: 'busquedas',
+      originalCategory: 'busquedas',
+      priority: null,
+      status: 'Derivada para presupuesto',
+      scopeFrame: 'presupuesto_aparte',
       requesterName: 'Dirección El Derecho',
       requesterEmail: 'direccion@elderecho.uca.edu.ar',
-      description: 'Crear una nueva sección donde cada suscriptor configure materias jurídicas, frecuencia de envío y sincronización automática con herramienta externa de email marketing.',
-      linkedGroup: 'Fase Alertas 2026',
+      description: 'Solicitamos incorporar una función que genere un resumen automático de cada fallo mediante inteligencia artificial.',
+      responsibles: [],
+      derivationAreas: ['Karín'],
+      derivationReason: 'La funcionalidad solicitada requiere un desarrollo adicional y una evaluación de alcance y presupuesto.',
+      waitingReason: '',
+      cancellationReason: '',
+      closureResult: '',
+      closedBy: 'Karín',
+      closedAt: '2026-11-13T10:30',
       involvesAwsOrBackups: false,
-      scopeCriteria: {
-        existingComponentOnly: false,
-        withinSixHours: false,
-        noDataOrIntegrationChanges: false,
-        localizedLowRisk: false
-      },
-      estimatedHours: 24.0,
-      hoursLogged: 1.5,
       billingMode: 'presupuesto_aparte',
-      separateQuoteRef: 'PROP-ED-2026-01 En análisis',
-      assignee: 'Equipo Técnico Karín',
+      separateQuoteRef: '',
+      billingMonth: '2026-11',
       createdAt: '2026-11-12T16:00',
       firstResponseAt: '2026-11-13T10:30',
-      billingMonth: '2026-11',
-      technicalNotes: 'Clasificado como Ajuste Mayor / Nuevo desarrollo. Las 1,5 h corresponden al análisis preliminar; desarrollo cotizado por separado.',
       attachments: [],
-      workLogs: []
+      timeline: [
+        {
+          id: 401,
+          type: 'derivacion',
+          visibility: 'public',
+          authorName: 'Karín',
+          text: 'La funcionalidad solicitada requiere un desarrollo adicional y una evaluación de alcance y presupuesto.',
+          metadata: { areasDerivacion: ['Karín'] },
+          createdAt: '2026-11-13T10:30',
+          attachments: []
+        },
+        {
+          id: 400,
+          type: 'alta',
+          visibility: 'public',
+          authorName: 'Dirección El Derecho',
+          text: 'Dirección El Derecho envió la solicitud.',
+          metadata: { estadoInicial: 'Pendiente de revisión' },
+          createdAt: '2026-11-12T16:00',
+          attachments: []
+        }
+      ]
+    },
+    {
+      id: 'ED-000',
+      title: 'Mantenimiento preventivo y reindexación documental de octubre',
+      category: 'busquedas',
+      originalCategory: 'busquedas',
+      priority: 'normal',
+      status: 'Finalizado',
+      scopeFrame: 'mantenimiento',
+      requesterName: 'Mesa Operativa El Derecho',
+      requesterEmail: 'operaciones@elderecho.uca.edu.ar',
+      description: 'Control mensual de indexación en Elasticsearch, actualizaciones de WordPress y monitoreo preventivo de octubre.',
+      responsibles: ['Karín'],
+      derivationAreas: [],
+      derivationReason: '',
+      waitingReason: '',
+      cancellationReason: '',
+      closureResult: 'Mantenimiento preventivo de octubre completado sin incidencias pendientes.',
+      closedBy: 'Karín',
+      closedAt: '2026-10-28T18:00',
+      involvesAwsOrBackups: false,
+      billingMode: 'bolsa',
+      separateQuoteRef: '',
+      billingMonth: '2026-10',
+      createdAt: '2026-10-05T09:30',
+      firstResponseAt: '2026-10-05T11:00',
+      attachments: [],
+      timeline: [
+        {
+          id: 502,
+          type: 'finalizacion',
+          visibility: 'public',
+          authorName: 'Karín',
+          text: 'Mantenimiento preventivo de octubre completado sin incidencias pendientes.',
+          createdAt: '2026-10-28T18:00',
+          attachments: []
+        },
+        {
+          id: 501,
+          type: 'actualizacion',
+          visibility: 'public',
+          authorName: 'Karín',
+          text: 'Actualizaciones de seguridad, revisión de índices Elasticsearch y optimización de consultas.',
+          createdAt: '2026-10-20T16:00',
+          workDate: '2026-10-20',
+          durationMinutes: 900,
+          workCategory: 'busquedas',
+          workResponsibles: ['Karín'],
+          workBillingMode: 'bolsa',
+          corrections: [],
+          attachments: []
+        },
+        {
+          id: 500,
+          type: 'alta',
+          visibility: 'public',
+          authorName: 'Mesa Operativa El Derecho',
+          text: 'Mesa Operativa El Derecho envió la solicitud.',
+          metadata: { estadoInicial: 'Pendiente de revisión' },
+          createdAt: '2026-10-05T09:30',
+          attachments: []
+        }
+      ]
     }
   ]
 };

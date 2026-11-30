@@ -4,39 +4,32 @@ Portal de soporte, seguimiento y control mensual de horas para El Derecho — Po
 
 ## Pantallas principales
 
-1. **Generar ticket:** formulario en una sola pantalla con asunto, área de atención (5 áreas amigables con ícono y descripción), descripción de la solicitud y adjunto opcional de capturas de pantalla (botón **Adjuntar imagen**, arrastrar y soltar, o `Ctrl + V`). La identidad del solicitante (`Solicitado por`) siempre se toma en el servidor desde la cuenta autenticada.
-2. **Portal de tickets:** vista compartida de todos los tickets autorizados de la institución, selector de mes contable en modo consulta, barra FIFO de la bolsa mensual de 30 horas con ícono de información (`ⓘ`), 4 indicadores y filtros editoriales (*Todos*, *Críticos / Altos*, *En curso*, *Resueltos*, *Sistemas UCA (AWS)*) más buscador.
-3. **Tarjetas y detalle de ticket:** muestra número `#ED-...`, título, descripción, estado y prioridad en texto de color sin chips, *Solicitado por*, *Responsable* en dorado (*Equipo Técnico Karín*, *Sistemas UCA* o *Karín y Sistemas UCA*), *Horas utilizadas* con aclaración de aplicación a bolsa o presupuesto aparte, y botón **VER DETALLE** (modo consulta con capturas adjuntas para administrativos; gestión, intervenciones y eliminación solo para Karín).
-4. **Reporte mensual de horas:** selector de período y botones **CSV** y **PDF** integrados en el encabezado del reporte, 7 indicadores de solo lectura, tabla con área de atención amigable, horas con coma decimal y aplicación/saldo FIFO. Incluye un modal separado **Ajuste de saldo** exclusivo para administración (`admin`), con registro de actor y motivo.
+1. **Generar ticket (Personal UCA):** formulario en una sola pantalla con asunto, área de atención (5 áreas con ícono y descripción), descripción de la solicitud y capturas opcionales (botón **Adjuntar imagen**, arrastrar y soltar, o `Ctrl + V`). La identidad (`Solicitado por`) siempre proviene de la cuenta autenticada en el servidor. Si falla algún adjunto al enviar, conserva el formulario, identifica el archivo pendiente y reintenta sobre el mismo ticket asignado sin duplicarlo.
+2. **Portal de tickets:** vista compartida con selector de mes contable (afecta únicamente el resumen de horas; no filtra tickets ni contadores activos), barra FIFO de la bolsa mensual de 30 horas con tooltip informativo (`ⓘ`), 3 indicadores (*Saldo mensual disponible*, *Tickets activos*, *Críticos y altos abiertos*), filtros horizontales (*Todos*, *Pendientes de revisión* con contador solo para Karín, *Crítica*, *Alta*, *Normal*, *Baja*, *En curso*, *Resueltos*, *Sistemas UCA (AWS)*) y buscador por número, asunto, solicitante y estado. En móvil, la barra de filtros se desplaza horizontalmente con flechas `<` / `>` e indicación visual sin apilar ni achicar pestañas.
+3. **Tarjetas y drawer (70 % escritorio / 100 % móvil):**
+   - **Karín (`admin`):** revisa solicitudes *Pendiente de revisión* dentro del drawer (*Dentro del mantenimiento* con prioridad y áreas responsables del catálogo extensible, o *Requiere presupuesto aparte* con área de derivación y motivo público); gestiona estado (*En ejecución* / *En espera*), prioridad, área de atención y responsables en **Guardar gestión**; registra avances públicos o internos con adjuntos y tiempo en horas/minutos en **Guardar actualización**; gestiona cierres en línea (**Cancelar ticket**, **Finalizar ticket**) y realiza correcciones auditadas de registros de tiempo (**Corregir registro**).
+   - **Personal UCA (`el_derecho`):** vista de solo lectura con información de solicitud, primera respuesta, descripción, imágenes públicas (`Ver` / `Descargar`), historial público ordenado del más reciente al más antiguo y total de horas acumuladas.
+4. **Reporte mensual de horas:** selector de período y exportaciones **CSV** y **PDF** integrados en el encabezado del reporte, 7 indicadores de solo lectura y detalle mensual por trabajo registrado (conservando área y responsables históricos de cada tarea y mostrando el estado actual del ticket; las notas internas con tiempo figuran como *Trabajo de soporte registrado* sin exponer texto ni archivos privados). Incluye modal **Ajuste de saldo** exclusivo para Karín (`admin`).
 
 ## Vista local / GitHub Pages (sin servidor PHP)
 
-Al abrir `index.html` directamente desde el sistema de archivos (`file://`) o desde un hosting estático de GitHub Pages (`*.github.io`), la interfaz funciona en modo interactivo local usando los datos de ejemplo de `js/config.js` y `localStorage`. En cualquier servidor compartido PHP/HTTPS (producción), el portal siempre exige inicio de sesión por cuenta habilitada.
+Al abrir `index.html` desde `file://`, un hosting estático (`*.github.io`) o con `?preview=local`, funciona en modo interactivo local usando datos semilla de `js/config.js` y `localStorage`, con selector de perfil (*Karín*, *Personal UCA*, *Sistemas UCA*) en la barra superior para probar ambos perfiles con el mismo aislamiento de privacidad. También está disponible `sim.html` para visualizar en simultáneo o por separado las vistas de **Personal UCA** (`role=el_derecho`) y **Gestión Karín** (`role=admin`) sin selector de perfiles dentro de cada portal. En servidor PHP/HTTPS exige siempre inicio de sesión por cuenta habilitada.
 
-## Versión compartida (Servidor PHP + MySQL/MariaDB)
+## Versión compartida (Servidor PHP 8.1+ y MySQL/MariaDB)
 
-Requiere PHP 8.1 o posterior con PDO MySQL, extensión `fileinfo`, sesiones y MySQL o MariaDB con InnoDB. Servir mediante HTTPS (la excepción HTTP aplica solo a loopback local).
+Requiere PHP 8.1 o posterior con PDO MySQL, extensión `fileinfo`, sesiones y MySQL o MariaDB con InnoDB, servido por HTTPS (excepción HTTP solo en loopback local).
 
-1. **Base de datos:** importar `database.sql`. En instalaciones existentes, respaldar primero y ejecutar `database.sql` (añade `solicitante_id`, `ticketera_adjuntos` y `bolsa_mensual_ajustes` conservando datos previos).
+1. **Base de datos:** importar o actualizar ejecutando `database.sql` (es idempotente y migra estados y columnas previas conservando registros históricos).
 2. **Variables de entorno PHP:** configurar `ED_DB_NAME`, `ED_DB_USER`, `ED_DB_PASSWORD` (y opcionalmente `ED_DB_HOST`, `ED_DB_PORT`).
 3. **Vigencia contractual:** configurar `ED_MES_INICIO` en formato `AAAA-MM` (12 períodos mensuales desde ese mes).
-4. **Acceso al reporte para administrativos:** por defecto el reporte mensual queda restringido a `admin` (`ED_ALLOW_CLIENT_REPORT=0`). Para habilitar la vista de consulta y exportación a los usuarios `el_derecho`, definir `ED_ALLOW_CLIENT_REPORT=1` en el entorno del servidor.
-5. **Cuentas:** aprovisionar cada usuario en la tabla `usuarios` con contraseña generada mediante `password_hash()` y rol `admin`, `el_derecho` o `sistemas_uca`.
-6. **Publicación:** subir la interfaz (`index.html`, `css/`, `js/`, `assets/`), `api/` y `.htaccess`. Mantener `database.sql` y la documentación fuera del directorio público web.
-
-## Permisos implementados (servidor + interfaz)
-
-| Perfil | Acciones permitidas |
-| --- | --- |
-| Karín · `admin` | Crea y gestiona tickets, define prioridad, área, responsable (incluye responsabilidad compartida), intervenciones fechadas, capturas, ajustes de saldo con motivo, reporte mensual y eliminación con confirmación. |
-| El Derecho · `el_derecho` | Crea solicitudes con su propia identidad (no modificable), adjunta capturas al crear el ticket y consulta todos los tickets compartidos y sus imágenes en modo solo lectura. No puede editar, eliminar ni cambiar estado, prioridad, responsable ni horas. El acceso al reporte mensual se controla en el servidor con `ED_ALLOW_CLIENT_REPORT`. |
-| Sistemas UCA · `sistemas_uca` | Consulta únicamente tickets en estado «Derivado a Sistemas UCA» junto con sus capturas adjuntas. Se excluyen correo del solicitante, horas, imputación, presupuesto aparte y notas internas. |
+4. **Acceso al reporte para UCA:** habilitado por defecto para `admin` y `el_derecho` (`ED_ALLOW_CLIENT_REPORT=1`). Para restringirlo solo a administración, definir `ED_ALLOW_CLIENT_REPORT=0`.
+5. **Cuentas:** aprovisionar cada usuario en `usuarios` con contraseña `password_hash()` y rol `admin`, `el_derecho` o `sistemas_uca`.
+6. **Publicación:** subir `index.html`, `css/`, `js/`, `assets/`, `api/` y `.htaccess`. Mantener `database.sql`, `sim.html` y documentación fuera de la raíz pública web en producción.
 
 ## Reglas de cálculo FIFO de horas
 
-- La bolsa mensual incluye **30 h**. Se suman las horas sin utilizar de la bolsa del mes anterior hasta un máximo de **30 h trasladadas** (inicio entre 30 h y 60 h).
-- Se utilizan primero las horas trasladadas (vencen al cierre del mes y no vuelven a trasladarse) y luego las 30 h del mes actual.
-- Solo las horas sin utilizar de la bolsa mensual actual pasan al mes siguiente (máx. 30 h).
-- Los trabajos con **Presupuesto aparte** y las intervenciones de **Sistemas UCA** sin cargo no descuentan horas de la bolsa mensual.
-- La asignación de prioridad (SLA de primera respuesta) o de responsable nunca descuenta horas por sí sola.
-- Para cargar un saldo inicial o corregir un cierre, administración utiliza `api/bolsa.php` (modal **Ajuste de saldo**), dejando auditoría de actor, fecha, valor anterior, nuevo valor y motivo.
+- La bolsa mensual agrega **30 h** (almacenadas en minutos exactos) y recibe hasta **30 h** no utilizadas de la bolsa del mes anterior.
+- Se consumen primero las horas trasladadas (vencen al finalizar el mes y nunca vuelven a trasladarse) y luego las 30 h del mes actual.
+- Si el consumo excede la bolsa disponible, el saldo queda en `0 h` y la diferencia figura como *Excedente pendiente de aprobación*, sin trasladar deuda ni aprobar automáticamente.
+- Las derivaciones para presupuesto aparte se cierran sin prioridad ni horas (`No aplica`).
+- Cada corrección de tiempo (`Corregir registro`) exige motivo interno obligatorio, conserva auditoría, muestra evento neutro a la UCA y recalcula saldos desde el primer mes afectado.

@@ -28,7 +28,13 @@ if (!$secure && !$loopback) fail(403, 'Se requiere una conexión HTTPS.');
 ini_set('session.use_strict_mode', '1');
 ini_set('session.use_only_cookies', '1');
 session_name('EDTICKETERA');
-session_set_cookie_params(['lifetime' => 0, 'httponly' => true, 'secure' => $secure, 'samesite' => 'Strict', 'path' => rtrim(dirname($_SERVER['SCRIPT_NAME']), '/') . '/']);
+session_set_cookie_params([
+    'lifetime' => 0,
+    'httponly' => true,
+    'secure' => $secure,
+    'samesite' => 'Strict',
+    'path' => rtrim(dirname($_SERVER['SCRIPT_NAME']), '/') . '/'
+]);
 session_start();
 
 function db(): PDO {
@@ -52,8 +58,39 @@ function db(): PDO {
 function canAccessReport(string $role): bool {
     if ($role === 'admin') return true;
     if ($role === 'el_derecho') {
-        $flag = strtolower(trim((string)(getenv('ED_ALLOW_CLIENT_REPORT') ?: '0')));
-        return in_array($flag, ['1', 'true', 'yes', 'si'], true);
+        $flag = strtolower(trim((string)(getenv('ED_ALLOW_CLIENT_REPORT') ?: '1')));
+        return !in_array($flag, ['0', 'false', 'no'], true);
+    }
+    return false;
+}
+
+function cleanAreaName(string $name): string {
+    return trim((string)preg_replace('/\s+/u', ' ', $name));
+}
+
+function normalizeAreaKey(string $name): string {
+    $clean = cleanAreaName($name);
+    $folded = strtr($clean, [
+        'Á' => 'a', 'À' => 'a', 'Ä' => 'a', 'Â' => 'a', 'á' => 'a', 'à' => 'a', 'ä' => 'a', 'â' => 'a',
+        'É' => 'e', 'È' => 'e', 'Ë' => 'e', 'Ê' => 'e', 'é' => 'e', 'è' => 'e', 'ë' => 'e', 'ê' => 'e',
+        'Í' => 'i', 'Ì' => 'i', 'Ï' => 'i', 'Î' => 'i', 'í' => 'i', 'ì' => 'i', 'ï' => 'i', 'î' => 'i',
+        'Ó' => 'o', 'Ò' => 'o', 'Ö' => 'o', 'Ô' => 'o', 'ó' => 'o', 'ò' => 'o', 'ö' => 'o', 'ô' => 'o',
+        'Ú' => 'u', 'Ù' => 'u', 'Ü' => 'u', 'Û' => 'u', 'ú' => 'u', 'ù' => 'u', 'ü' => 'u', 'û' => 'u',
+        'Ñ' => 'n', 'ñ' => 'n'
+    ]);
+    return function_exists('mb_strtolower') ? mb_strtolower($folded, 'UTF-8') : strtolower($folded);
+}
+
+function isSystemsTicketRow(array $row): bool {
+    if (!empty($row['involucra_aws_backups'])) return true;
+    if (($row['estado'] ?? '') === 'Derivado a Sistemas UCA') return true;
+    if (stripos((string)($row['responsable'] ?? ''), 'Sistemas UCA') !== false) return true;
+    foreach (['responsables_json', 'areas_derivacion_json'] as $col) {
+        $raw = $row[$col] ?? null;
+        $list = is_string($raw) ? (json_decode($raw, true) ?: []) : (is_array($raw) ? $raw : []);
+        foreach ($list as $item) {
+            if (normalizeAreaKey((string)$item) === 'sistemas uca') return true;
+        }
     }
     return false;
 }
