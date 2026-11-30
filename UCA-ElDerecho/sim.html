@@ -97,8 +97,20 @@
         } catch {}
       }
 
-      frameUca.addEventListener('load', () => hideSwitcherInsideFrame(frameUca));
-      frameAdmin.addEventListener('load', () => hideSwitcherInsideFrame(frameAdmin));
+      function syncFrameTheme(frame) {
+        const doc = frame.contentDocument;
+        if (!doc) return;
+        const current = doc.documentElement.dataset.theme || 'light';
+        const target = document.documentElement.dataset.theme || 'light';
+        if (current !== target) doc.getElementById('themeToggleBtn')?.click();
+      }
+
+      for (const frame of [frameUca, frameAdmin]) {
+        frame.addEventListener('load', () => {
+          hideSwitcherInsideFrame(frame);
+          syncFrameTheme(frame);
+        });
+      }
 
       const layoutButtons = document.querySelectorAll('[data-layout-btn]');
       function selectLayout(mode) {
@@ -140,17 +152,10 @@
       });
 
       document.getElementById('btnToggleBothThemes').addEventListener('click', () => {
-        try {
-          const cur = frameUca.contentDocument?.documentElement?.getAttribute('data-theme') || 'light';
-          const target = cur === 'dark' ? 'light' : 'dark';
-          document.documentElement.dataset.theme = target;
-          [frameUca, frameAdmin].forEach((f) => {
-            const d = f.contentDocument;
-            if (!d) return;
-            const nowTheme = d.documentElement.getAttribute('data-theme') || 'light';
-            if (nowTheme !== target) d.getElementById('themeToggleBtn')?.click();
-          });
-        } catch {}
+        const target = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+        document.documentElement.dataset.theme = target;
+        try { localStorage.setItem('color-scheme', target); } catch {}
+        for (const frame of [frameUca, frameAdmin]) syncFrameTheme(frame);
       });
 
       document.getElementById('btnSyncNow').addEventListener('click', () => {
