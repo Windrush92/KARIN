@@ -89,13 +89,21 @@ function normalizeAndPersistAreas(PDO $pdo, array $rawAreas): array {
 }
 
 function parseResponsibles(array $row): array {
+    $areas = storedResponsibles($row);
+    if ($row['estado'] === 'Derivado a Sistemas UCA' && !in_array('sistemas uca', array_map('normalizeAreaKey', $areas), true)) {
+        $areas[] = 'Sistemas UCA';
+    }
+    return $areas;
+}
+
+function storedResponsibles(array $row): array {
     $raw = $row['responsables_json'] ?? null;
     $decoded = is_string($raw) ? json_decode($raw, true) : (is_array($raw) ? $raw : null);
-    if (is_array($decoded)) {
+    if (is_array($decoded) && $decoded) {
         return array_values(array_filter(array_map('cleanAreaName', $decoded), fn($x) => $x !== ''));
     }
     $legacy = cleanAreaName((string)($row['responsable'] ?? ''));
-    if ($legacy === '' || in_array(normalizeAreaKey($legacy), ['sin asignar', 'pendiente de asignacion'], true)) {
+    if ($legacy === '' || in_array(normalizeAreaKey($legacy), ['sin asignar', 'pendiente de asignacion', 'no aplica'], true)) {
         return [];
     }
     if (normalizeAreaKey($legacy) === 'equipo tecnico karin') return ['Karín'];
@@ -108,17 +116,6 @@ function parseDerivationAreas(array $row): array {
     $decoded = is_string($raw) ? json_decode($raw, true) : (is_array($raw) ? $raw : null);
     if (!is_array($decoded)) return [];
     return array_values(array_filter(array_map('cleanAreaName', $decoded), fn($x) => $x !== ''));
-}
-
-function normalizeLegacyStatus(string $status): string {
-    return match ($status) {
-        'Nuevo' => 'Pendiente de revisión',
-        'Resuelto' => 'Finalizado',
-        'Esperando El Derecho' => 'En espera',
-        'Presupuesto aparte' => 'Derivada para presupuesto',
-        'Derivado a Sistemas UCA', 'En diagnóstico', 'Validación de alcance', 'En pruebas / QA' => 'En ejecución',
-        default => $status,
-    };
 }
 
 function loadAttachmentsGrouped(PDO $pdo, array $ticketIds): array {
@@ -183,8 +180,54 @@ function sanitizeCorrections(array $corrections, string $role): array {
     }, $corrections);
 }
 
+function legacyWorkEntries(array $row, bool $hasModernTime): array {
+    $entries = [];
+    $category = resolveCategory((string)($row['categoria_original'] ?? $row['categoria_servicio']));
+    $responsibles = parseResponsibles($row);
+    $legacyParts = json_decode((string)($row['partes'] ?? '[]'), true) ?: [];
+    foreach ($legacyParts as $idx => $lp) {
+        $mins = (int)round(((float)($lp['hours'] ?? 0)) * 60);
+        if ($mins <= 0) continue;
+        $entry = [
+            'id' => 'legacy-' . $idx,
+            'workDate' => (string)($lp['date'] ?? substr((string)$row['creado_en'], 0, 10)),
+            'durationMinutes' => $mins,
+            'category' => resolveCategory((string)($lp['category'] ?? $category)),
+            'responsibles' => !empty($lp['assignee']) ? [cleanAreaName((string)$lp['assignee'])] : $responsibles,
+            'billingMode' => (string)($lp['billingMode'] ?? $row['imputacion_contractual'] ?? 'bolsa'),
+            'quoteRef' => (string)($lp['quoteRef'] ?? $row['referencia_presupuesto'] ?? ''),
+            'visibility' => 'public',
+            'description' => (string)($lp['description'] ?? 'Trabajo de soporte registrado'),
+            'authorName' => 'Karín',
+            'createdAt' => substr(str_replace(' ', 'T', (string)$row['creado_en']), 0, 16),
+            'corrections' => [],
+            'isLegacy' => true
+        ];
+        $entries[] = $entry;
+    }
+    $baseMinutes = (int)($row['minutos_base_historicos'] ?? ($hasModernTime ? 0 : round((float)$row['horas_consumidas'] * 60)));
+    if (!$entries && $baseMinutes > 0) {
+        $entries[] = [
+            'id' => 'legacy-base',
+            'workDate' => substr((string)$row['creado_en'], 0, 10),
+            'durationMinutes' => $baseMinutes,
+            'category' => $category,
+            'responsibles' => $responsibles,
+            'billingMode' => (string)($row['imputacion_contractual'] ?? 'bolsa'),
+            'quoteRef' => (string)($row['referencia_presupuesto'] ?? ''),
+            'visibility' => 'public',
+            'description' => 'Registro anterior · fecha de alta',
+            'authorName' => 'Karín',
+            'createdAt' => substr(str_replace(' ', 'T', (string)$row['creado_en']), 0, 16),
+            'corrections' => [],
+            'isLegacy' => true
+        ];
+    }
+    return $entries;
+}
+
 function ticketView(array $row, string $role, array $initialAttachments = [], array $updates = [], array $attByUpdate = []): array {
-    $status = normalizeLegacyStatus((string)($row['estado'] ?? 'Pendiente de revisión'));
+    $status = (string)$row['estado'];
     $responsibles = parseResponsibles($row);
     $derivationAreas = parseDerivationAreas($row);
     $category = resolveCategory((string)($row['categoria_servicio'] ?? 'gestion_soporte'));
@@ -267,47 +310,8 @@ function ticketView(array $row, string $role, array $initialAttachments = [], ar
         $timeline[] = $timelineItem;
     }
 
-    // Compatibilidad con registros históricos cargados únicamente en ticketera_partes / horas_consumidas
-    $legacyParts = json_decode((string)($row['partes'] ?? '[]'), true) ?: [];
-    if (!$workEntries && ($legacyParts || (float)($row['horas_consumidas'] ?? 0) > 0)) {
-        foreach ($legacyParts as $idx => $lp) {
-            $mins = (int)round(((float)($lp['hours'] ?? 0)) * 60);
-            if ($mins <= 0) continue;
-            $entry = [
-                'id' => 'legacy-' . $idx,
-                'workDate' => (string)($lp['date'] ?? substr((string)$row['creado_en'], 0, 10)),
-                'durationMinutes' => $mins,
-                'category' => $category,
-                'responsibles' => !empty($lp['assignee']) ? [cleanAreaName((string)$lp['assignee'])] : $responsibles,
-                'billingMode' => (string)($lp['billingMode'] ?? $row['imputacion_contractual'] ?? 'bolsa'),
-                'quoteRef' => (string)($lp['quoteRef'] ?? $row['referencia_presupuesto'] ?? ''),
-                'visibility' => 'public',
-                'description' => (string)($lp['description'] ?? 'Trabajo de soporte registrado'),
-                'authorName' => 'Karín',
-                'createdAt' => substr(str_replace(' ', 'T', (string)$row['creado_en']), 0, 16),
-                'corrections' => [],
-                'isLegacy' => true
-            ];
-            if ($role !== 'sistemas_uca') $workEntries[] = $entry;
-        }
-        $legacyBaseHours = (float)($row['horas_consumidas'] ?? 0);
-        if (!$workEntries && $legacyBaseHours > 0 && $role !== 'sistemas_uca') {
-            $workEntries[] = [
-                'id' => 'legacy-base',
-                'workDate' => substr((string)$row['creado_en'], 0, 10),
-                'durationMinutes' => (int)round($legacyBaseHours * 60),
-                'category' => $category,
-                'responsibles' => $responsibles,
-                'billingMode' => (string)($row['imputacion_contractual'] ?? 'bolsa'),
-                'quoteRef' => (string)($row['referencia_presupuesto'] ?? ''),
-                'visibility' => 'public',
-                'description' => 'Registro anterior · fecha de alta',
-                'authorName' => 'Karín',
-                'createdAt' => substr(str_replace(' ', 'T', (string)$row['creado_en']), 0, 16),
-                'corrections' => [],
-                'isLegacy' => true
-            ];
-        }
+    if ($role !== 'sistemas_uca') {
+        $workEntries = array_merge(legacyWorkEntries($row, !empty($workEntries)), $workEntries);
     }
 
     if ($role !== 'admin') {
@@ -343,6 +347,7 @@ function ticketView(array $row, string $role, array $initialAttachments = [], ar
         'billingMonth' => (string)$row['mes_imputacion'],
         'createdAt' => substr(str_replace(' ', 'T', (string)$row['creado_en']), 0, 16),
         'firstResponseAt' => $row['primera_respuesta_en'] ? substr(str_replace(' ', 'T', (string)$row['primera_respuesta_en']), 0, 16) : '',
+        'creationPending' => (bool)$row['envio_pendiente'],
         'attachments' => $initialAttachments,
         'timeline' => $timeline,
         'workEntries' => $workEntries,
@@ -399,12 +404,15 @@ function checkDateWithinTerm(string $dateStr): void {
     }
 }
 
-function syncTicketHoursCache(PDO $pdo, string $ticketId): void {
+function syncTicketHoursCache(PDO $pdo, array $old, array $previousUpdates): void {
+    $ticketId = $old['id'];
+    $hadTime = (bool)array_filter($previousUpdates, fn($u) => (int)$u['trabajo_minutos'] > 0 || !empty(json_decode($u['trabajo_correcciones_json'] ?? '[]', true)));
+    $legacyMinutes = array_sum(array_column(legacyWorkEntries($old, $hadTime), 'durationMinutes'));
     $stmt = $pdo->prepare('SELECT COALESCE(SUM(trabajo_minutos), 0) FROM ticketera_actualizaciones WHERE ticket_id = ?');
     $stmt->execute([$ticketId]);
     $totalMinutes = (int)$stmt->fetchColumn();
-    $hoursDecimal = round($totalMinutes / 60, 2);
-    $pdo->prepare('UPDATE tickets SET horas_consumidas = ? WHERE id = ?')->execute([$hoursDecimal, $ticketId]);
+    $hoursDecimal = round(($legacyMinutes + $totalMinutes) / 60, 2);
+    $pdo->prepare('UPDATE tickets SET horas_consumidas = ?, minutos_base_historicos = COALESCE(minutos_base_historicos, ?) WHERE id = ?')->execute([$hoursDecimal, $legacyMinutes, $ticketId]);
 }
 
 $user = currentUser();
@@ -417,6 +425,7 @@ if ($method === 'GET') {
         'SELECT t.*, p.registros AS partes
          FROM tickets t
          LEFT JOIN ticketera_partes p ON p.ticket_id = t.id
+         WHERE t.envio_pendiente = 0
          ORDER BY t.creado_en DESC, t.id DESC'
     )->fetchAll();
 
@@ -485,7 +494,8 @@ if ($method === 'POST') {
     $cat = choice($d, 'category', ALLOWED_CATEGORIES);
     $title = field($d, 'title', 255, true);
     $description = field($d, 'description', 8000, true);
-    $expectedAttachments = max(0, min(5, (int)($d['expectedAttachments'] ?? 0)));
+    $expectedAttachments = filter_var($d['expectedAttachments'] ?? 0, FILTER_VALIDATE_INT);
+    if ($expectedAttachments === false || $expectedAttachments < 0 || $expectedAttachments > 5) fail(422, 'Cantidad de imágenes inválida.');
     $nowDb = date('Y-m-d H:i:s');
     $month = date('Y-m');
 
@@ -511,13 +521,13 @@ if ($method === 'POST') {
             id, asunto, naturaleza, categoria_servicio, categoria_original, prioridad, estado, encuadre,
             solicitante_id, solicitante_nombre, solicitante_email, solicitante_area, url_afectada, evidencia_url,
             descripcion, mejora_vinculada, involucra_aws_backups, responsable, responsables_json,
-            adjuntos_esperados, mes_imputacion, creado_en
-         ) VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)'
+            adjuntos_esperados, envio_pendiente, mes_imputacion, creado_en
+         ) VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)'
     )->execute([
         $id, $title, 'mantenimiento', $cat, $cat, 'Pendiente de revisión',
         (int)$user['id'], $user['name'], $user['email'], '', '', '',
         $description, '', 'Pendiente de asignación', json_encode([]),
-        $expectedAttachments, $month, $nowDb
+        $expectedAttachments, (int)($expectedAttachments > 0), $month, $nowDb
     ]);
 
     $pdo->prepare(
@@ -560,17 +570,16 @@ if ($action === 'confirm_creation_attachments') {
     $tStmt->execute([$id]);
     $ticket = $tStmt->fetch();
     if (!$ticket) fail(404, 'El ticket no existe.');
-    if ($role === 'el_derecho') {
-        $isOwner = ($ticket['solicitante_id'] !== null && (int)$ticket['solicitante_id'] === (int)$user['id'])
-            || strcasecmp((string)$ticket['solicitante_email'], (string)$user['email']) === 0;
-        if (!$isOwner || normalizeLegacyStatus((string)$ticket['estado']) !== 'Pendiente de revisión') {
-            fail(403, 'No es posible modificar un ticket ya enviado.');
+    if ((int)$ticket['solicitante_id'] !== (int)$user['id']) fail(403, 'Solo el solicitante puede confirmar el envío.');
+    if ((int)$ticket['envio_pendiente']) {
+        $cntStmt = $pdo->prepare('SELECT COUNT(*) FROM ticketera_adjuntos WHERE ticket_id = ? AND actualizacion_id IS NULL');
+        $cntStmt->execute([$id]);
+        if ((int)$cntStmt->fetchColumn() !== (int)$ticket['adjuntos_esperados']) {
+            fail(409, 'Quedan imágenes pendientes. Reintentá sobre el mismo ticket.');
         }
+        $pdo->prepare("UPDATE ticketera_adjuntos SET estado_carga = 'confirmado' WHERE ticket_id = ? AND actualizacion_id IS NULL")->execute([$id]);
+        $pdo->prepare('UPDATE tickets SET envio_pendiente = 0 WHERE id = ?')->execute([$id]);
     }
-    $cntStmt = $pdo->prepare('SELECT COUNT(*) FROM ticketera_adjuntos WHERE ticket_id = ? AND actualizacion_id IS NULL AND estado_carga = ?');
-    $cntStmt->execute([$id, 'confirmado']);
-    $confirmed = (int)$cntStmt->fetchColumn();
-    $pdo->prepare('UPDATE tickets SET adjuntos_esperados = ? WHERE id = ?')->execute([$confirmed, $id]);
     $pdo->commit();
 
     $find = $pdo->prepare('SELECT t.*, p.registros AS partes FROM tickets t LEFT JOIN ticketera_partes p ON p.ticket_id = t.id WHERE t.id = ?');
@@ -618,7 +627,8 @@ if (!hash_equals($currentVersion, $version)) {
     fail(409, 'Otro administrador ya modificó este ticket. Actualizá los datos antes de volver a guardar.');
 }
 
-$oldStatus = normalizeLegacyStatus((string)$old['estado']);
+if ((int)$old['envio_pendiente']) fail(409, 'El solicitante todavía está completando el envío.');
+$oldStatus = (string)$old['estado'];
 $noChanges = false;
 
 if ($action === 'start_maintenance') {
@@ -846,7 +856,7 @@ if ($action === 'start_maintenance') {
             $pdo->prepare('UPDATE tickets SET primera_respuesta_en = ? WHERE id = ?')->execute([$nowDb, $id]);
         }
         if ($totalMinutes > 0) {
-            syncTicketHoursCache($pdo, $id);
+            syncTicketHoursCache($pdo, $old, $oldUpd[$id] ?? []);
         }
     }
 } elseif ($action === 'cancel_ticket') {
@@ -977,7 +987,7 @@ if ($action === 'start_maintenance') {
         $nowDb
     ]);
 
-    syncTicketHoursCache($pdo, $id);
+    syncTicketHoursCache($pdo, $old, $oldUpd[$id] ?? []);
 } else {
     fail(422, 'Acción no reconocida.');
 }

@@ -18,7 +18,7 @@ if ($method === 'GET') {
     if ($id <= 0) fail(400, 'Identificador de adjunto inválido.');
     $stmt = $pdo->prepare(
         'SELECT a.id, a.ticket_id, a.visibilidad, a.estado_carga, a.nombre_archivo, a.mime_type, a.contenido,
-                t.estado, t.responsable, t.responsables_json, t.areas_derivacion_json, t.involucra_aws_backups
+                t.envio_pendiente, t.estado, t.responsable, t.responsables_json, t.areas_derivacion_json, t.involucra_aws_backups
          FROM ticketera_adjuntos a
          INNER JOIN tickets t ON t.id = a.ticket_id
          WHERE a.id = ? LIMIT 1'
@@ -28,7 +28,7 @@ if ($method === 'GET') {
     if (!$row) fail(404, 'Adjunto no encontrado.');
 
     if ($role !== 'admin') {
-        if (($row['estado_carga'] ?? 'confirmado') !== 'confirmado' || ($row['visibilidad'] ?? 'public') !== 'public') {
+        if ($row['envio_pendiente'] || ($row['estado_carga'] ?? 'confirmado') !== 'confirmado' || ($row['visibilidad'] ?? 'public') !== 'public') {
             fail(403, 'Tu perfil no tiene acceso a este adjunto.');
         }
         if ($role === 'sistemas_uca' && !isSystemsTicketRow($row)) {
@@ -66,24 +66,19 @@ if ($method === 'POST') {
         fail(403, 'Solo el equipo de Karín puede adjuntar archivos en actualizaciones o cierres.');
     }
 
-    $tStmt = $pdo->prepare('SELECT id, estado, solicitante_id, solicitante_email, adjuntos_esperados, creado_en FROM tickets WHERE id = ? LIMIT 1');
+    $pdo->beginTransaction();
+    $tStmt = $pdo->prepare('SELECT id, estado, solicitante_id, adjuntos_esperados, envio_pendiente FROM tickets WHERE id = ? FOR UPDATE');
     $tStmt->execute([$ticketId]);
     $ticket = $tStmt->fetch();
     if (!$ticket) fail(404, 'El ticket no existe.');
 
     if ($mode === 'creation') {
-        if ($role === 'el_derecho') {
-            $isOwner = ($ticket['solicitante_id'] !== null && (int)$ticket['solicitante_id'] === (int)$user['id'])
-                || strcasecmp((string)$ticket['solicitante_email'], (string)$user['email']) === 0;
-            $age = time() - strtotime((string)$ticket['creado_en']);
-            $expected = (int)($ticket['adjuntos_esperados'] ?? 0);
-            if (!$isOwner || $ticket['estado'] !== 'Pendiente de revisión' || $age > 1800 || $expected <= 0) {
-                fail(403, 'No es posible modificar un ticket ya enviado.');
-            }
+        if (!(int)$ticket['envio_pendiente'] || (int)$ticket['solicitante_id'] !== (int)$user['id']) {
+            fail(403, 'No es posible modificar este envío.');
         }
         $operationKey = null;
         $visibility = 'public';
-        $estadoCarga = 'confirmado';
+        $estadoCarga = 'pendiente';
         $allowedMimes = ALLOWED_IMAGE_MIMES;
     } else {
         if (!in_array($ticket['estado'], ['En ejecución', 'En espera'], true)) {
@@ -107,13 +102,10 @@ if ($method === 'POST') {
     $sizes = is_array($files['size']) ? $files['size'] : [$files['size']];
 
     if ($mode === 'creation') {
-        $countStmt = $pdo->prepare('SELECT COUNT(*) FROM ticketera_adjuntos WHERE ticket_id = ? AND actualizacion_id IS NULL AND estado_carga = ?');
-        $countStmt->execute([$ticketId, 'confirmado']);
+        $countStmt = $pdo->prepare('SELECT COUNT(*) FROM ticketera_adjuntos WHERE ticket_id = ? AND actualizacion_id IS NULL');
+        $countStmt->execute([$ticketId]);
         $existingCount = (int)$countStmt->fetchColumn();
-        $cap = $role === 'el_derecho' ? min(MAX_CREATION_ATTACHMENTS, (int)$ticket['adjuntos_esperados']) : MAX_CREATION_ATTACHMENTS;
-        if ($existingCount + count($names) > $cap) {
-            fail(422, 'Se alcanzó el límite de archivos permitidos para este envío.');
-        }
+        $cap = min(MAX_CREATION_ATTACHMENTS, (int)$ticket['adjuntos_esperados']);
     } else {
         $countStmt = $pdo->prepare('SELECT COUNT(*) FROM ticketera_adjuntos WHERE ticket_id = ? AND operation_key = ?');
         $countStmt->execute([$ticketId, $operationKey]);
@@ -124,7 +116,6 @@ if ($method === 'POST') {
 
     $finfo = new finfo(FILEINFO_MIME_TYPE);
     $saved = [];
-    $pdo->beginTransaction();
     $ins = $pdo->prepare(
         'INSERT INTO ticketera_adjuntos (ticket_id, actualizacion_id, visibilidad, estado_carga, operation_key, nombre_archivo, mime_type, tamano_bytes, contenido, subido_por)
          VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)'
@@ -154,8 +145,38 @@ if ($method === 'POST') {
 
         $safeName = preg_replace('/[^\w.\- ]+/u', '_', basename((string)$names[$i]));
         $safeName = trim(substr($safeName ?: ($mime === 'application/pdf' ? 'comprobante.pdf' : 'captura.png'), 0, 160));
-        $ins->execute([$ticketId, $visibility, $estadoCarga, $operationKey, $safeName, $mime, strlen($bytes), $bytes, (int)$user['id']]);
-        $attId = (int)$pdo->lastInsertId();
+        $attId = null;
+        if ($mode === 'creation') {
+            // Los clientes anteriores no enviaban un identificador por archivo.
+            $slot = (string)($_POST['fileKey'] ?? '');
+            $operationKey = $slot === ''
+                ? hash('sha256', $safeName . "\0" . $bytes)
+                : hash('sha256', $slot . '/' . $i);
+            $dup = $pdo->prepare('SELECT id, nombre_archivo, SHA2(contenido,256) AS digest FROM ticketera_adjuntos WHERE ticket_id = ? AND actualizacion_id IS NULL AND operation_key = ?');
+            $dup->execute([$ticketId, $operationKey]);
+            $previous = $dup->fetch();
+            // Vincular una imagen recibida por la versión anterior durante un envío pendiente.
+            if (!$previous) {
+                $oldFile = $pdo->prepare('SELECT id FROM ticketera_adjuntos WHERE ticket_id = ? AND actualizacion_id IS NULL AND operation_key IS NULL AND nombre_archivo = ? AND SHA2(contenido,256) = ? ORDER BY id LIMIT 1');
+                $oldFile->execute([$ticketId, $safeName, hash('sha256', $bytes)]);
+                if ($oldId = $oldFile->fetchColumn()) {
+                    $pdo->prepare('UPDATE ticketera_adjuntos SET operation_key = ? WHERE id = ?')->execute([$operationKey, $oldId]);
+                    $attId = (int)$oldId;
+                }
+            }
+            if ($previous) {
+                if ($previous['nombre_archivo'] !== $safeName || $previous['digest'] !== hash('sha256', $bytes)) {
+                    fail(409, 'El archivo pendiente cambió durante el reintento.');
+                }
+                $attId = (int)$previous['id'];
+            } elseif ($attId === null && ++$existingCount > $cap) {
+                fail(422, 'Se alcanzó la cantidad de imágenes declarada para el envío.');
+            }
+        }
+        if ($attId === null) {
+            $ins->execute([$ticketId, $visibility, $estadoCarga, $operationKey, $safeName, $mime, strlen($bytes), $bytes, (int)$user['id']]);
+            $attId = (int)$pdo->lastInsertId();
+        }
         $saved[] = [
             'id' => $attId,
             'name' => $safeName,

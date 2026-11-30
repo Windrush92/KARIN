@@ -280,7 +280,6 @@
       const frameAdmin = document.getElementById('frameAdmin');
       const syncBadge = document.getElementById('syncBadge');
       let badgeTimer = null;
-      let bootGraceUntil = Date.now() + 1200;
 
       const DATA_KEYS = new Set([
         'uca_elderecho_tickets_v2',
@@ -322,33 +321,8 @@
         badgeTimer = setTimeout(() => syncBadge.classList.remove('is-visible'), 2800);
       }
 
-      function safeReloadFrame(frame) {
-        try {
-          const doc = frame.contentDocument;
-          if (!doc) return false;
-          const dialogOpen = Boolean(doc.getElementById('detailDialog')?.open);
-          const hasDraftTitle = Boolean(doc.getElementById('ticketTitle')?.value?.trim());
-          const hasDraftDesc = Boolean(doc.getElementById('ticketDescription')?.value?.trim());
-          if (dialogOpen || hasDraftTitle || hasDraftDesc) {
-            showSyncNotice('Hay novedades: usá "Actualizar ambas vistas" cuando cierres el editor');
-            return false;
-          }
-          frame.contentWindow.location.reload();
-          return true;
-        } catch {
-          return false;
-        }
-      }
-
-      window.addEventListener('storage', (ev) => {
-        if (Date.now() < bootGraceUntil) return;
-        if (!ev.key || !DATA_KEYS.has(ev.key)) return;
-        const fromUrl = String(ev.url || '');
-        if (fromUrl.includes('role=el_derecho')) {
-          if (safeReloadFrame(frameAdmin)) showSyncNotice('Vista Karín actualizada');
-        } else if (fromUrl.includes('role=admin')) {
-          if (safeReloadFrame(frameUca)) showSyncNotice('Vista Personal UCA actualizada');
-        }
+      window.addEventListener('storage', (event) => {
+        if (DATA_KEYS.has(event.key)) showSyncNotice('Datos del simulador actualizados');
       });
 
       document.getElementById('btnToggleBothThemes').addEventListener('click', () => {
@@ -365,14 +339,14 @@
       });
 
       document.getElementById('btnSyncNow').addEventListener('click', () => {
-        bootGraceUntil = Date.now() + 1000;
-        frameUca.contentWindow.location.reload();
-        frameAdmin.contentWindow.location.reload();
+        for (const frame of [frameUca, frameAdmin]) {
+          frame.contentDocument?.dispatchEvent(new Event('uca-refresh-demo'));
+        }
         showSyncNotice('Ambas vistas sincronizadas');
       });
 
       document.getElementById('btnResetDemo').addEventListener('click', () => {
-        bootGraceUntil = Date.now() + 1200;
+        if (!window.confirm('¿Reiniciar los datos de prueba y descartar los borradores de ambas vistas?')) return;
         Object.keys(localStorage).forEach(k => {
           if (k.startsWith('uca_elderecho_') || DATA_KEYS.has(k)) localStorage.removeItem(k);
         });

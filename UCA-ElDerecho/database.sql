@@ -145,6 +145,11 @@ SET @has_col = (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHE
 SET @sql = IF(@has_col = 0, 'ALTER TABLE `tickets` ADD COLUMN `adjuntos_esperados` INT UNSIGNED NOT NULL DEFAULT 0 AFTER `cerrado_en`', 'SELECT 1');
 PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
 
+-- NULL distingue un agregado anterior todavía sin conciliar de una base de cero.
+SET @has_col = (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tickets' AND COLUMN_NAME = 'minutos_base_historicos');
+SET @sql = IF(@has_col = 0, 'ALTER TABLE tickets ADD COLUMN minutos_base_historicos INT UNSIGNED NULL', 'SELECT 1');
+PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
+
 CREATE TABLE IF NOT EXISTS `ticketera_actualizaciones` (
   `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   `ticket_id` VARCHAR(20) NOT NULL,
@@ -228,18 +233,45 @@ CREATE TABLE IF NOT EXISTS `ticketera_partes` (
   CONSTRAINT `fk_partes_ticket` FOREIGN KEY (`ticket_id`) REFERENCES `tickets`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Migración idempotente de registros existentes al nuevo flujo definitivo
-UPDATE `tickets` SET `categoria_original` = `categoria_servicio` WHERE `categoria_original` IS NULL;
-UPDATE `tickets` SET `estado` = 'Pendiente de revisión', `prioridad` = NULL, `responsable` = 'Pendiente de asignación', `responsables_json` = JSON_ARRAY()
-  WHERE `estado` = 'Nuevo' AND `horas_consumidas` = 0
-  AND NOT EXISTS (SELECT 1 FROM `ticketera_partes` p WHERE p.ticket_id = `tickets`.id)
-  AND NOT EXISTS (SELECT 1 FROM `ticketera_actualizaciones` a WHERE a.ticket_id = `tickets`.id AND a.trabajo_minutos > 0);
-UPDATE `tickets` SET `estado` = 'Finalizado', `encuadre` = COALESCE(`encuadre`, 'mantenimiento') WHERE `estado` = 'Resuelto';
-UPDATE `tickets` SET `estado` = 'En espera', `encuadre` = COALESCE(`encuadre`, 'mantenimiento') WHERE `estado` = 'Esperando El Derecho';
-UPDATE `tickets` SET `estado` = 'Derivada para presupuesto', `encuadre` = 'presupuesto_aparte', `prioridad` = NULL, `imputacion_contractual` = 'presupuesto_aparte'
-  WHERE `estado` = 'Presupuesto aparte';
-UPDATE `tickets` SET `estado` = 'En ejecución', `encuadre` = COALESCE(`encuadre`, 'mantenimiento'), `involucra_aws_backups` = 1,
-  `responsables_json` = COALESCE(`responsables_json`, JSON_ARRAY('Karín', 'Sistemas UCA'))
-  WHERE `estado` = 'Derivado a Sistemas UCA';
-UPDATE `tickets` SET `estado` = 'En ejecución', `encuadre` = COALESCE(`encuadre`, 'mantenimiento')
-  WHERE `estado` IN ('En diagnóstico', 'Validación de alcance', 'En pruebas / QA');
+-- Los envíos existentes ya estaban publicados, salvo reservas que aún esperan archivos.
+SET @has_col = (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tickets' AND COLUMN_NAME = 'envio_pendiente');
+SET @sql = IF(@has_col = 0, 'ALTER TABLE tickets ADD COLUMN envio_pendiente TINYINT(1) NOT NULL DEFAULT 0', 'SELECT 1');
+PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
+UPDATE tickets t SET envio_pendiente = 1
+WHERE @has_col = 0 AND estado = 'Pendiente de revisión' AND adjuntos_esperados >
+  (SELECT COUNT(*) FROM ticketera_adjuntos a WHERE a.ticket_id = t.id AND a.actualizacion_id IS NULL AND a.estado_carga = 'confirmado');
+
+-- Recuperar el agregado original de la auditoría si el código anterior ya sobrescribió la caché.
+-- Los partes detallados siempre tienen precedencia sobre el agregado.
+UPDATE tickets t SET minutos_base_historicos = CASE
+  WHEN EXISTS (SELECT 1 FROM ticketera_actualizaciones a WHERE a.ticket_id = t.id AND
+    (a.trabajo_minutos > 0 OR JSON_LENGTH(a.trabajo_correcciones_json) > 0))
+  THEN COALESCE((SELECT ROUND(CAST(JSON_UNQUOTE(JSON_EXTRACT(h.anterior,'$.horas_consumidas')) AS DECIMAL(10,2)) * 60)
+    FROM ticketera_historial h WHERE h.ticket_id = t.id COLLATE utf8mb4_unicode_ci AND h.accion IN ('add_update','correct_time')
+      AND JSON_EXTRACT(h.anterior,'$.horas_consumidas') IS NOT NULL ORDER BY h.evento LIMIT 1), 0)
+  ELSE ROUND(t.horas_consumidas * 60) END
+WHERE t.minutos_base_historicos IS NULL;
+
+UPDATE tickets SET categoria_original = categoria_servicio WHERE categoria_original IS NULL;
+-- Un nombre anterior por sí solo no prueba que se haya revisado, resuelto o derivado el pedido.
+UPDATE tickets t SET estado = 'Pendiente de revisión'
+WHERE estado = 'Nuevo' AND prioridad IS NULL AND primera_respuesta_en IS NULL AND horas_consumidas = 0
+  AND COALESCE(JSON_LENGTH(responsables_json),0) = 0 AND responsable IN ('Pendiente de asignación','Sin asignar')
+  AND NOT EXISTS (SELECT 1 FROM ticketera_partes p WHERE p.ticket_id = t.id)
+  AND NOT EXISTS (SELECT 1 FROM ticketera_actualizaciones a WHERE a.ticket_id = t.id AND a.tipo <> 'alta')
+  AND NOT EXISTS (SELECT 1 FROM ticketera_historial h WHERE h.ticket_id = t.id COLLATE utf8mb4_unicode_ci AND h.accion <> 'alta');
+UPDATE tickets SET estado = 'Finalizado' WHERE estado = 'Resuelto' AND cerrado_en IS NOT NULL AND TRIM(COALESCE(resultado_cierre,'')) <> '';
+UPDATE tickets SET estado = 'En espera' WHERE estado = 'Esperando El Derecho' AND TRIM(COALESCE(motivo_espera,'')) <> '';
+UPDATE tickets SET involucra_aws_backups = 1 WHERE estado = 'Derivado a Sistemas UCA';
+
+-- Recuperar desarrollos con trabajo que la migración anterior rotuló como derivaciones sin evidencia de cierre.
+UPDATE tickets t SET estado = 'Presupuesto aparte'
+WHERE estado = 'Derivada para presupuesto' AND cerrado_en IS NULL AND TRIM(COALESCE(motivo_derivacion,'')) = ''
+  AND (horas_consumidas > 0 OR EXISTS (SELECT 1 FROM ticketera_partes p WHERE p.ticket_id = t.id AND JSON_LENGTH(p.registros) > 0))
+  AND NOT EXISTS (SELECT 1 FROM ticketera_actualizaciones a WHERE a.ticket_id = t.id AND a.tipo = 'derivacion');
+UPDATE tickets SET imputacion_contractual = 'presupuesto_aparte' WHERE estado = 'Presupuesto aparte';
+UPDATE tickets t SET estado = 'Derivada para presupuesto', encuadre = 'presupuesto_aparte'
+WHERE estado = 'Presupuesto aparte' AND cerrado_en IS NOT NULL AND TRIM(COALESCE(motivo_derivacion,'')) <> ''
+  AND JSON_LENGTH(areas_derivacion_json) > 0 AND horas_consumidas = 0 AND COALESCE(minutos_base_historicos,0) = 0
+  AND NOT EXISTS (SELECT 1 FROM ticketera_partes p WHERE p.ticket_id = t.id AND JSON_LENGTH(p.registros) > 0)
+  AND NOT EXISTS (SELECT 1 FROM ticketera_actualizaciones a WHERE a.ticket_id = t.id AND a.trabajo_minutos > 0);

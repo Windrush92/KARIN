@@ -26,6 +26,18 @@ Requiere PHP 8.1 o posterior con PDO MySQL, extensión `fileinfo`, sesiones y My
 5. **Cuentas:** aprovisionar cada usuario en `usuarios` con contraseña `password_hash()` y rol `admin`, `el_derecho` o `sistemas_uca`.
 6. **Publicación:** subir `index.html`, `css/`, `js/`, `assets/`, `api/` y `.htaccess`. Mantener `database.sql`, `sim.html` y documentación fuera de la raíz pública web en producción.
 
+### Actualización de una instalación existente
+
+Aplicar `database.sql` antes de actualizar el PHP. El reporte conserva los partes anteriores y suma las intervenciones nuevas. Cuando solo hay un total histórico, la migración utiliza el valor anterior registrado en la auditoría si la caché ya cambió. Revisar contra un respaldo los totales sobrescritos que carezcan de partes y auditoría.
+
+Los estados históricos sin evidencia suficiente conservan su rótulo para revisión de Karín. Los trabajos realizados por presupuesto aparte siguen fuera de la bolsa. Para identificar los casos pendientes de conciliación:
+
+```sql
+SELECT id, estado FROM tickets
+WHERE estado NOT IN ('Pendiente de revisión', 'En ejecución', 'En espera',
+                     'Finalizado', 'Cancelado', 'Derivada para presupuesto');
+```
+
 ## Reglas de cálculo FIFO de horas
 
 - La bolsa mensual agrega **30 h** (almacenadas en minutos exactos) y recibe hasta **30 h** no utilizadas de la bolsa del mes anterior.

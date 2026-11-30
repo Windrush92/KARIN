@@ -283,17 +283,7 @@
   }
 
   function normalizeTicketStatus(status) {
-    const map = {
-      'Nuevo': 'Pendiente de revisión',
-      'Resuelto': 'Finalizado',
-      'Esperando El Derecho': 'En espera',
-      'Presupuesto aparte': 'Derivada para presupuesto',
-      'Derivado a Sistemas UCA': 'En ejecución',
-      'En diagnóstico': 'En ejecución',
-      'Validación de alcance': 'En ejecución',
-      'En pruebas / QA': 'En ejecución'
-    };
-    return map[status] || status || 'Pendiente de revisión';
+    return status || 'Pendiente de revisión';
   }
 
   function getStatusMeta(statusId) {
@@ -585,6 +575,7 @@
     const formData = new FormData();
     formData.append('ticketId', ticketId);
     formData.append('mode', options.mode || 'creation');
+    if (options.mode === 'creation') formData.append('fileKey', item.localId);
     if (options.operationKey) formData.append('operationKey', options.operationKey);
     if (options.visibility) formData.append('visibility', options.visibility);
     formData.append('images[]', item.file, item.name);
@@ -724,7 +715,23 @@
         });
       }
     }
-    if (!rows.length && Number(ticket.hoursLogged) > 0) {
+    // En la demo los partes anteriores y las actualizaciones viven en colecciones distintas.
+    const legacyLogs = (ticket.workLogs || []).filter(log => Number(log.hours) > 0);
+    for (const [index, log] of legacyLogs.entries()) {
+      rows.push({
+        id: 'legacy-' + index,
+        workDate: log.date || (ticket.createdAt || '').slice(0, 10),
+        durationMinutes: Math.round(Number(log.hours) * 60),
+        category: resolveCategoryId(log.category || ticket.originalCategory || ticket.category),
+        responsibles: log.assignee ? [log.assignee] : ticket.responsibles || [],
+        billingMode: log.billingMode || ticket.billingMode || 'bolsa',
+        quoteRef: log.quoteRef || '',
+        visibility: log.visibility || 'public',
+        description: log.description || 'Trabajo de soporte registrado',
+        corrections: []
+      });
+    }
+    if (!legacyLogs.length && Number(ticket.hoursLogged) > 0) {
       rows.push({
         id: 'legacy-base',
         workDate: (ticket.createdAt || '').slice(0, 10),
@@ -746,6 +753,7 @@
   function sanitizeTicketForRole(ticket, role) {
     const t = structuredClone(ticket);
     t.status = normalizeTicketStatus(t.status);
+    if (t.status === 'Presupuesto aparte') t.billingMode = 'presupuesto_aparte';
     t.category = resolveCategoryId(t.category);
     t.originalCategory = resolveCategoryId(t.originalCategory || t.category);
     if (t.status === 'Pendiente de revisión' || t.status === 'Derivada para presupuesto') {
@@ -846,7 +854,7 @@
 
     getTickets() {
       const role = activeRole();
-      const raw = this.getRawTickets();
+      const raw = this.getRawTickets().filter(t => !t.creationPending);
       const visible = role === 'sistemas_uca' ? raw.filter(isSystemsTicket) : raw;
       return visible.map(t => sanitizeTicketForRole(t, role));
     },
@@ -921,6 +929,7 @@
       }, 4) + 1;
       const ticketId = `ED-${String(seqNum).padStart(3, '0')}`;
       const newTicket = {
+        creationPending: payload.expectedAttachments > 0,
         id: ticketId,
         title: payload.title,
         category: payload.category,
@@ -1591,6 +1600,7 @@
   }
 
   function addPendingImageFiles(fileList) {
+    if (createdTicketDraft || requestKey) return;
     const files = [...(fileList || [])];
     if (!files.length) return;
 
@@ -1637,8 +1647,8 @@
   function removePendingAttachment(localId) {
     const idx = pendingAttachments.findIndex(item => item.localId === localId);
     if (idx === -1) return;
-    if (pendingAttachments[idx].status === 'uploaded' && createdTicketDraft) {
-      showToast('Esta imagen ya se guardó en el ticket creado.');
+    if (createdTicketDraft || requestKey) {
+      showToast('El envío ya comenzó. Reintentá con los archivos de esta solicitud.');
       return;
     }
     URL.revokeObjectURL(pendingAttachments[idx].previewUrl);
@@ -1663,7 +1673,7 @@
     pendingAttachments.forEach(item => {
       const card = document.createElement('div');
       card.className = `attachment-preview-item ${item.status === 'error' ? 'att-error' : item.status === 'uploaded' ? 'att-uploaded' : ''}`;
-      const canRemove = !(createdTicketDraft && item.status === 'uploaded');
+      const canRemove = !createdTicketDraft && !requestKey;
       const statusHtml = item.status === 'uploaded'
         ? '<span class="att-status-note ok">Subida</span>'
         : item.status === 'error'
@@ -1716,7 +1726,7 @@
     if (remaining.length > 0) {
       const names = remaining.map(a => `${a.name}${a.errorMsg ? ` (${a.errorMsg})` : ''}`).join(', ');
       alertBox.hidden = false;
-      alertBox.innerHTML = `<strong>Ticket #${escapeHtml(createdTicketDraft.id)} registrado con archivos pendientes.</strong> Quedaron pendientes de carga: ${escapeHtml(names)}. Reintentá sobre este mismo ticket o quitá los archivos fallidos para confirmar el envío.`;
+      alertBox.innerHTML = `<strong>Ticket #${escapeHtml(createdTicketDraft.id)} registrado con archivos pendientes.</strong> Quedaron pendientes de carga: ${escapeHtml(names)}. Reintentá sobre este mismo ticket para completar los archivos pendientes.`;
       submitBtn.textContent = 'REINTENTAR ADJUNTOS';
     } else {
       alertBox.hidden = false;
@@ -1882,7 +1892,7 @@
       if (!online && createdTicketDraft) {
         const list = TicketStore.getRawTickets();
         const savedAtts = pendingAttachments.filter(a => a.status === 'uploaded' && a.serverAttachment).map(a => a.serverAttachment);
-        const updatedList = list.map(t => (t.id === createdTicketDraft.id ? { ...t, attachments: savedAtts } : t));
+        const updatedList = list.map(t => (t.id === createdTicketDraft.id ? { ...t, creationPending: anyFailed, attachments: savedAtts } : t));
         writeStorage(STORAGE.tickets, updatedList);
         createdTicketDraft.attachments = savedAtts;
       }
@@ -3544,6 +3554,32 @@
   /* ========================================================================
    * ACCIONES DE GUARDADO ATÓMICAS POR BLOQUE (KARÍN)
    * ======================================================================== */
+  function refreshDemoData() {
+    updateNavCounter();
+    if (currentView === 'dashboard') renderDashboard();
+    if (currentView === 'report' && isReportAllowed()) renderReport();
+
+    if (!document.getElementById('detailDialog').open || drawerState.isBusy) return;
+    const raw = TicketStore.getRawTickets().find(t => t.id === drawerState.ticketId);
+    if (raw && JSON.stringify(raw) === drawerState.version) return;
+    // Comparar con la versión que abrió el editor, antes de reemplazar sus controles.
+    if (canManage() && (drawerState.activeInlinePanel || hasDirtyChanges(JSON.parse(drawerState.version)))) {
+      drawerState.conflictDetected = true;
+      document.getElementById('drawerConflictBanner').hidden = false;
+      return;
+    }
+    const ticket = TicketStore.getTicketById(drawerState.ticketId);
+    if (!ticket) {
+      closeDrawerNow();
+      return;
+    }
+    const body = document.getElementById('drawerBody');
+    const scroll = body.scrollTop;
+    syncDrawerStateWithTicket(ticket);
+    renderDrawerContent();
+    body.scrollTop = scroll;
+  }
+
   function refreshAfterMutation(updatedTicket) {
     const savedScroll = document.getElementById('drawerBody')?.scrollTop || 0;
     const rawCurrent = online ? updatedTicket : (TicketStore.getRawTickets().find(t => t.id === updatedTicket.id) || updatedTicket);
@@ -4409,6 +4445,13 @@
     initDialogLightDismissFallback();
     initToggletips();
     bindEvents();
+    if (!online) {
+      const dataKeys = new Set([STORAGE.tickets, STORAGE.carryoverByMonth, STORAGE.balanceAdjustments, STORAGE.areaCatalog]);
+      window.addEventListener('storage', event => {
+        if (dataKeys.has(event.key)) refreshDemoData();
+      });
+      document.addEventListener('uca-refresh-demo', refreshDemoData);
+    }
     syncMonthInputs();
     syncAuthUI();
 
